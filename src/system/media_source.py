@@ -116,7 +116,7 @@ class MediaFileSource:
 
     def play(self):
         with self.lock:
-            if self.finished:
+            if self.finished or self.stopped:
                 self.replay()
                 return
             if self.paused:

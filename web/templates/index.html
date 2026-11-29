@@ -40,6 +40,12 @@
                         <button id="source-pause" class="btn btn-sm btn-outline-secondary" type="button">&#26242;&#20572;</button>
                         <button id="source-replay" class="btn btn-sm btn-outline-secondary" type="button">&#37325;&#26032;&#25773;&#25918;</button>
                         <button id="source-stop" class="btn btn-sm btn-outline-secondary" type="button">&#20572;&#27490;</button>
+                        <span class="vr mx-1"></span>
+                        <button id="source-sound" class="btn btn-sm btn-outline-primary" type="button" disabled>开启声音</button>
+                        <button id="source-mute" class="btn btn-sm btn-outline-secondary" type="button" disabled>静音</button>
+                        <label class="source-volume d-flex align-items-center gap-1 mb-0" for="source-volume"><span>音量</span><input id="source-volume" class="form-range" type="range" min="0" max="1" step="0.05" value="0.8" disabled></label>
+                        <span id="source-audio-status" class="small text-secondary">素材声音未启用</span>
+                        <audio id="source-audio" preload="metadata" hidden></audio>
                         <div class="source-progress flex-grow-1"><div class="progress progress-sm"><div id="source-progress-bar" class="progress-bar" style="width:0%"></div></div></div>
                         <span id="source-status" class="small text-secondary">&#23454;&#26102;&#35774;&#22791;</span>
                     </div>

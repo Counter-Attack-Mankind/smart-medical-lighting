@@ -158,6 +158,14 @@ def create_app(perception_system=None, manage_lifespan=True):
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    @application.get("/api/source/audio")
+    async def source_audio(revision: int):
+        try:
+            path = system.playback_media_path(revision)
+        except RuntimeError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        return FileResponse(path, headers={"Cache-Control": "no-store"})
+
     return application
 
 

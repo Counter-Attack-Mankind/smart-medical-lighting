@@ -100,3 +100,5 @@ body {
 .source-bar .source-progress { min-width: 130px; max-width: 260px; }
 .source-bar .btn { white-space: nowrap; }
 .source-feedback { font-size: .78rem; }
+.source-volume { width: 118px; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.source-volume .form-range { min-width: 70px; margin: 0; }

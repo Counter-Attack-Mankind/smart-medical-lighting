@@ -100,6 +100,7 @@ class PerceptionSystem:
         self.audio_analyzer = None
         self.media_source = None
         self.source_spec = {"type": "live", "path": None, "name": "Live camera and microphone"}
+        self.source_revision = 0
         self.owned_media_path = None
         self.fusion_analyzer = FusionAnalyzer()
         self.fusion = self.fusion_analyzer.analyze(None, None, None, time.perf_counter())
@@ -857,8 +858,22 @@ class PerceptionSystem:
         if self.media_source is not None:
             snapshot = self.media_source.snapshot()
             snapshot["name"] = self.source_spec["name"]
+            snapshot["revision"] = self.source_revision
             return snapshot
-        return {"type": self.source_spec["type"], "name": self.source_spec["name"], "state": "playing" if self.running else "stopped", "position_seconds": None, "duration_seconds": None, "progress": None, "has_audio": self.source_spec["type"] == "live"}
+        return {"type": self.source_spec["type"], "name": self.source_spec["name"], "state": "playing" if self.running else "stopped", "position_seconds": None, "duration_seconds": None, "progress": None, "has_audio": self.source_spec["type"] == "live", "revision": self.source_revision}
+
+    def playback_media_path(self, revision):
+        """Return the current uploaded video only when the request is not stale."""
+        with self.lock:
+            source = self.media_source
+            if source is None or source.kind != "video" or not source.has_audio:
+                raise RuntimeError("current source has no playable video audio")
+            if int(revision) != self.source_revision:
+                raise RuntimeError("stale media source")
+            path = source.path
+        if not path.is_file():
+            raise RuntimeError("media file is unavailable")
+        return path
 
     def select_source(self, source_type, path=None, owned=False, display_name=None):
         if source_type not in ("live", "video", "image"):
@@ -866,6 +881,7 @@ class PerceptionSystem:
         if source_type != "live" and not path:
             raise ValueError("media path is required")
         self.stop()
+        self.source_revision += 1
         self.source_spec = {
             "type": source_type,
             "path": str(path) if path else None,
@@ -887,6 +903,8 @@ class PerceptionSystem:
     def control_source(self, action):
         if self.media_source is None:
             raise RuntimeError("playback controls require a media source")
+        if action == "play" and (self.media_source.stopped or self.media_source.finished):
+            action = "replay"
         if action == "play":
             self.media_source.play()
         elif action == "pause":

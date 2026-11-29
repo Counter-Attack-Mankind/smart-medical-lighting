@@ -19,6 +19,9 @@
     let reconnectDelay = 500;
     let lastMessageAt = 0;
     let realtimeInvalidated = true;
+    let materialAudioRevision = null;
+    let materialSoundEnabled = false;
+    let latestSource = null;
 
     function translated(value) {
         return value === null || value === undefined ? "--" : (labels[value] || String(value));
@@ -360,6 +363,7 @@
 
     async function uploadSource(file, kind) {
         if (!file) return;
+        resetMaterialAudio("正在切换素材", true);
         byId("source-feedback").textContent = `正在载入并初始化分析：${file.name}`;
         byId("source-feedback").className = "source-feedback px-3 pb-2 text-primary";
         const url = `/api/source/upload?kind=${encodeURIComponent(kind)}&filename=${encodeURIComponent(file.name)}`;
@@ -371,6 +375,88 @@
         byId("source-feedback").className = "source-feedback px-3 pb-2 text-success";
     }
 
+    function setMaterialAudioStatus(text, style = "text-secondary") {
+        const node = byId("source-audio-status");
+        node.textContent = text;
+        node.className = `small ${style}`;
+    }
+
+    function resetMaterialAudio(status = "素材声音未启用", disableSound = false) {
+        const audio = byId("source-audio");
+        if (!audio) return;
+        audio.pause();
+        if (audio.hasAttribute("src")) {
+            audio.removeAttribute("src");
+            audio.load();
+        }
+        materialAudioRevision = null;
+        if (disableSound) materialSoundEnabled = false;
+        byId("source-sound").textContent = materialSoundEnabled ? "关闭声音" : "开启声音";
+        setMaterialAudioStatus(status);
+    }
+
+    function seekMaterialAudio(position) {
+        const audio = byId("source-audio");
+        if (!Number.isFinite(position) || audio.readyState === 0) return;
+        try { audio.currentTime = Math.max(0, position); }
+        catch (_error) { /* Metadata may still be loading; the next status update retries. */ }
+    }
+
+    function synchronizeMaterialAudio(source) {
+        const audio = byId("source-audio");
+        const position = Number(source.position_seconds || 0);
+        if (source.state === "stopped") {
+            audio.pause();
+            seekMaterialAudio(0);
+            setMaterialAudioStatus(materialSoundEnabled ? "原声音轨已停止" : "音轨可用，点击开启声音");
+            return;
+        }
+        if (!materialSoundEnabled) {
+            audio.pause();
+            setMaterialAudioStatus("音轨可用，点击开启声音");
+            return;
+        }
+        if (source.state === "paused" || source.state === "finished") {
+            audio.pause();
+            if (Math.abs((audio.currentTime || 0) - position) > 0.2) seekMaterialAudio(position);
+            setMaterialAudioStatus(source.state === "finished" ? "原声音轨播放结束" : "原声音轨已暂停");
+            return;
+        }
+        if (Math.abs((audio.currentTime || 0) - position) > 0.35) seekMaterialAudio(position);
+        if (audio.paused) {
+            audio.play().then(() => setMaterialAudioStatus(audio.muted ? "原声音轨播放中（静音）" : "原声音轨播放中", "text-success"))
+                .catch(() => {
+                    materialSoundEnabled = false;
+                    byId("source-sound").textContent = "开启声音";
+                    setMaterialAudioStatus("浏览器已阻止自动播放，请点击“开启声音”", "text-warning");
+                });
+        } else {
+            setMaterialAudioStatus(audio.muted ? "原声音轨播放中（静音）" : "原声音轨播放中", "text-success");
+        }
+    }
+
+    function updateMaterialAudio(source) {
+        latestSource = source;
+        const playable = source.type === "video" && source.has_audio === true;
+        byId("source-sound").disabled = !playable;
+        byId("source-mute").disabled = !playable;
+        byId("source-volume").disabled = !playable;
+        if (!playable) {
+            const status = source.type === "video" ? "该视频无可用音轨" : (source.type === "image" ? "图片模式不播放声音" : "实时模式不监听麦克风");
+            resetMaterialAudio(status, true);
+            return;
+        }
+        const revision = Number(source.revision);
+        if (materialAudioRevision !== revision) {
+            const audio = byId("source-audio");
+            audio.src = `/api/source/audio?revision=${encodeURIComponent(revision)}`;
+            audio.load();
+            materialAudioRevision = revision;
+        }
+        byId("source-sound").textContent = materialSoundEnabled ? "关闭声音" : "开启声音";
+        synchronizeMaterialAudio(source);
+    }
+
     function updateSource(source) {
         if (!source) return;
         const position = Number(source.position_seconds || 0), duration = Number(source.duration_seconds || 0);
@@ -380,6 +466,7 @@
         const stateLabel = {playing: "播放中", paused: "已暂停", stopped: "已停止", finished: "播放结束", ready: "等待分析", analyzed: "静态分析完成"}[source.state] || source.state;
         byId("source-status").textContent = `${source.name || source.type} / ${stateLabel}${duration ? ` / ${position.toFixed(1)}s / ${duration.toFixed(1)}s` : ""}${audioNote}`;
         ["play", "pause", "replay", "stop"].forEach((action) => { byId(`source-${action}`).disabled = source.type !== "video"; });
+        updateMaterialAudio(source);
     }
 
     function bindSourceControls() {
@@ -387,19 +474,50 @@
             byId("source-feedback").textContent = `素材操作失败：${error.message}`;
             byId("source-feedback").className = "source-feedback px-3 pb-2 text-danger";
         };
-        byId("source-live").addEventListener("click", () => postSource("/api/source/live", {type: "live"}).then((data) => {
-            updateSource(data.source);
-            byId("source-feedback").textContent = "已切换到实时摄像头和麦克风。";
-            byId("source-feedback").className = "source-feedback px-3 pb-2 text-success";
-        }).catch(failed));
+        byId("source-live").addEventListener("click", () => {
+            resetMaterialAudio("正在切换到实时设备", true);
+            postSource("/api/source/live", {type: "live"}).then((data) => {
+                updateSource(data.source);
+                byId("source-feedback").textContent = "已切换到实时摄像头和麦克风。";
+                byId("source-feedback").className = "source-feedback px-3 pb-2 text-success";
+            }).catch(failed);
+        });
         byId("source-video-file").addEventListener("change", (event) => uploadSource(event.target.files[0], "video").catch(failed).finally(() => { event.target.value = ""; }));
         byId("source-image-file").addEventListener("change", (event) => uploadSource(event.target.files[0], "image").catch(failed).finally(() => { event.target.value = ""; }));
         const actionText = {play: "视频已开始播放并继续分析。", pause: "视频已暂停；暂停期间不累积时序确认。", replay: "视频已重新播放，旧时序缓存已清除。", stop: "视频播放与分析已停止。"};
-        ["play", "pause", "replay", "stop"].forEach((action) => byId(`source-${action}`).addEventListener("click", () => postSource("/api/source/control", {action}).then((data) => {
-            updateSource(data.source);
-            byId("source-feedback").textContent = actionText[action];
-            byId("source-feedback").className = "source-feedback px-3 pb-2 text-secondary";
-        }).catch(failed)));
+        ["play", "pause", "replay", "stop"].forEach((action) => byId(`source-${action}`).addEventListener("click", () => {
+            const audio = byId("source-audio");
+            if (action === "pause" || action === "stop") audio.pause();
+            if (action === "replay" || action === "stop") seekMaterialAudio(0);
+            postSource("/api/source/control", {action}).then((data) => {
+                updateSource(data.source);
+                byId("source-feedback").textContent = actionText[action];
+                byId("source-feedback").className = "source-feedback px-3 pb-2 text-secondary";
+            }).catch(failed);
+        }));
+        byId("source-sound").addEventListener("click", () => {
+            materialSoundEnabled = !materialSoundEnabled;
+            byId("source-sound").textContent = materialSoundEnabled ? "关闭声音" : "开启声音";
+            if (!materialSoundEnabled) {
+                byId("source-audio").pause();
+                setMaterialAudioStatus("原声音轨已关闭");
+            } else if (latestSource) {
+                synchronizeMaterialAudio(latestSource);
+            }
+        });
+        byId("source-mute").addEventListener("click", () => {
+            const audio = byId("source-audio");
+            audio.muted = !audio.muted;
+            byId("source-mute").textContent = audio.muted ? "取消静音" : "静音";
+            if (latestSource) synchronizeMaterialAudio(latestSource);
+        });
+        byId("source-volume").addEventListener("input", (event) => {
+            byId("source-audio").volume = Math.max(0, Math.min(1, Number(event.target.value)));
+        });
+        byId("source-audio").volume = Number(byId("source-volume").value);
+        byId("source-audio").addEventListener("error", () => {
+            if (materialAudioRevision !== null) setMaterialAudioStatus("浏览器无法播放该音轨编码", "text-danger");
+        });
     }
 
     function updateDashboard(data) {
