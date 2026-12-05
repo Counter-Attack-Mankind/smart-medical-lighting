@@ -253,6 +253,28 @@ py -3.11 -m venv .venv
 
 启动后在浏览器访问 `http://127.0.0.1:8000`。
 
+### Logitech C920e 实时设备配置
+
+实时模式默认使用 `config/system_config.py` 中的摄像头索引 1、DirectShow、
+1920×1080、30 FPS 和 MJPG；Linux 会按平台改用 V4L2。摄像头初始化会在设置
+分辨率和帧率后再次设置 MJPG，并在 Dashboard 区分驱动配置帧率、实测采集
+帧率及模型推理帧率。
+
+麦克风配置位于 `config/audio_config.py`。系统按名称查找包含 `C920` 或
+`Logitech` 的输入设备，Windows 默认优先 MME；可将 `MICROPHONE_HOST_API`
+改为 `WASAPI`。采集层优先实际打开 16000 Hz 单声道格式，失败时使用设备默认
+格式并转换成模型统一使用的 16000 Hz 单声道数据，不会回退到内置麦克风。
+
+硬件验证（需要确保摄像头未被其他程序占用）：
+
+```powershell
+.\.venv\Scripts\python.exe tests\test_camera_fps.py
+.\.venv\Scripts\python.exe tests\test_logitech.py
+```
+
+两个程序均按 `Q` 退出；联合测试会将录音保存到
+`tests/test_output/microphone_test.wav`，请人工回放确认音质。
+
 三个独立功能 Demo：
 
 ```powershell

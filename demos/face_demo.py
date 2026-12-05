@@ -16,11 +16,7 @@ def main():
     analyzer = None
 
     try:
-        camera = Camera(
-            camera_id=cfg.CAMERA_ID,
-            width=cfg.CAMERA_WIDTH,
-            height=cfg.CAMERA_HEIGHT
-        )
+        camera = Camera()
 
         detector = FaceDetector()
         analyzer = FaceAnalyzer()

@@ -200,7 +200,14 @@ class PerceptionSystem:
 
         try:
             self.camera = (
-                self.camera_factory(camera_id=cfg.CAMERA_ID, width=cfg.CAMERA_WIDTH, height=cfg.CAMERA_HEIGHT)
+                self.camera_factory(
+                    camera_id=cfg.CAMERA_ID,
+                    width=cfg.CAMERA_WIDTH,
+                    height=cfg.CAMERA_HEIGHT,
+                    target_fps=cfg.CAMERA_TARGET_HZ,
+                    codec=cfg.CAMERA_CODEC,
+                    device_name=cfg.CAMERA_NAME,
+                )
                 if self.source_spec["type"] == "live"
                 else MediaFileSource(self.source_spec["path"], audio_cfg.SAMPLE_RATE, audio_cfg.BLOCK_SIZE)
             )
@@ -794,6 +801,19 @@ class PerceptionSystem:
             performance = copy.deepcopy(self.performance)
             fusion = copy.deepcopy(self.fusion)
             source = self._source_snapshot()
+            camera_device = (
+                self.camera.status()
+                if self.source_spec["type"] == "live"
+                and self.camera is not None
+                and hasattr(self.camera, "status")
+                else None
+            )
+            microphone = getattr(self.audio_detector, "microphone", None)
+            microphone_device = (
+                microphone.status()
+                if microphone is not None and hasattr(microphone, "status")
+                else None
+            )
         data = {
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             "monotonic_time": float(now),
@@ -802,6 +822,10 @@ class PerceptionSystem:
                 "uptime_seconds": float(max(0.0, uptime)),
                 "errors": errors,
                 "performance": performance,
+                "devices": {
+                    "camera": camera_device,
+                    "microphone": microphone_device,
+                },
             },
             "pose": pose,
             "face": face,

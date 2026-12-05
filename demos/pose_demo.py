@@ -14,7 +14,7 @@ def main():
     detector = None
 
     try:
-        camera = Camera(camera_id=0, width=640, height=480)
+        camera = Camera()
         detector = PoseDetector()
 
         analyzer = PoseAnalyzer()

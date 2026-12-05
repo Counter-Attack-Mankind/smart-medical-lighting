@@ -529,11 +529,20 @@
         byId("host-cpu").textContent = `${fmt(performance.host_cpu_percent)}%`;
         byId("host-memory").textContent = `${fmt(performance.host_memory_percent)}%`;
         byId("system-time").textContent = data.timestamp ? new Date(data.timestamp).toLocaleTimeString("zh-CN", {hour12: false}) : "--";
-        byId("camera-performance-label").textContent = source.type === "image" ? "静态素材分析" : "共享摄像头性能";
+        byId("camera-performance-label").textContent = source.type === "image" ? "静态素材分析" : "视频采集性能";
         byId("camera-fps").textContent = source.type === "image" ? "单次" : fmt(performance.camera_fps);
-        byId("camera-fps-unit").textContent = source.type === "image" ? "推理" : "FPS";
+        byId("camera-fps-unit").textContent = source.type === "image" ? "推理" : "采集 FPS";
         byId("process-cpu").textContent = `${fmt(performance.process_cpu_percent)}%`;
         byId("process-memory").textContent = `${fmt(performance.process_memory_mb)} MB`;
+        const devices = data.system?.devices || {};
+        const camera = devices.camera;
+        const microphone = devices.microphone;
+        byId("camera-device-status").textContent = camera
+            ? `摄像头：${camera.name} / ${camera.connected ? "已连接" : "已断开"} / ${camera.width}×${camera.height} / ${camera.codec} / 配置 ${fmt(camera.configured_fps)} FPS`
+            : (source.type === "live" ? "摄像头：不可用" : "摄像头：素材模式未启用");
+        byId("microphone-device-status").textContent = microphone
+            ? `麦克风：${microphone.name} / ${microphone.connected ? "已连接" : "已断开"} / ${microphone.capture_sample_rate} Hz → ${microphone.output_sample_rate} Hz 单声道`
+            : (source.type === "live" ? "麦克风：不可用" : "麦克风：素材模式未启用");
         updatePose(data.pose || {}, performance, source);
         updateFace(data.face || {}, performance, source);
         updateAudio(data.audio || {}, data.fusion?.semantic || {}, source);

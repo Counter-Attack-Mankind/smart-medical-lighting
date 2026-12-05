@@ -7,9 +7,15 @@ FACE_TARGET_HZ = 15.0
 WEBSOCKET_TARGET_HZ = 10.0
 MJPEG_TARGET_HZ = 15.0
 
-CAMERA_ID = 0
-CAMERA_WIDTH = 640
-CAMERA_HEIGHT = 480
+# Live camera acquisition. Backend names are resolved only on the matching
+# platform, keeping local media input and recognition code platform-neutral.
+CAMERA_ID = 1
+CAMERA_NAME = "HD Pro Webcam C920"
+CAMERA_WIDTH = 1920
+CAMERA_HEIGHT = 1080
+CAMERA_CODEC = "MJPG"
+CAMERA_BACKEND_WINDOWS = "DSHOW"
+CAMERA_BACKEND_LINUX = "V4L2"
 JPEG_QUALITY = 82
 
 # Cache freshness

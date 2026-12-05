@@ -47,12 +47,6 @@ NUM_LANDMARKS = 478
 NUM_BLENDSHAPES = 52
 
 
-# Camera parameters
-CAMERA_ID = 0
-CAMERA_WIDTH = 640
-CAMERA_HEIGHT = 480
-
-
 # The names follow the 52-output MediaPipe Blendshape model. The coefficients
 # are action intensities in [0, 1], not emotion probabilities.
 BLENDSHAPE_NAMES = (
