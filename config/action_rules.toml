@@ -1,0 +1,78 @@
+# 每项为 [几何规则, 时序类型]。删除或注释整行即可停用对应动作。
+[targets]
+# 日常生活
+A1 = ["mouth", "dynamic"]
+A2 = ["mouth", "dynamic"]
+A11 = ["read", "hold"]
+A12 = ["write", "dynamic"]
+# 手机
+A28 = ["ear", "hold"]
+A29 = ["phone", "hold"]
+# 姿态转换
+A8 = ["sit", "event"]
+A9 = ["stand", "event"]
+A80 = ["squat", "event"]
+# 头部
+A35 = ["nod", "dynamic"]
+A36 = ["shake", "dynamic"]
+# 手部
+A10 = ["clap", "dynamic"]
+A23 = ["wave", "dynamic"]
+A34 = ["rub", "dynamic"]
+A37 = ["wipe", "dynamic"]
+# 身体接触
+A44 = ["head", "hold"]
+A45 = ["chest", "hold"]
+A46 = ["back", "hold"]
+A47 = ["neck", "hold"]
+# 特征性姿态
+A95 = ["raised", "hold"]
+A96 = ["cross", "hold"]
+# 大幅度上肢
+A93 = ["fist", "dynamic"]
+A97 = ["circle", "dynamic"]
+A98 = ["swing", "dynamic"]
+# 大幅度下肢
+A24 = ["kick", "event"]
+A27 = ["jump", "event"]
+A102 = ["sidekick", "event"]
+# 物品
+A7 = ["throw", "event"]
+A13 = ["tear", "event"]
+# 失衡
+A42 = ["stagger", "event"]
+A43 = ["fall", "event"]
+# 其他
+A103 = ["yawn", "event"]
+A104 = ["stretch", "dynamic"]
+
+[timing]
+# 秒，按保持、连续、事件分开设置
+hold = {confirm=0.65, release=0.32}
+dynamic = {confirm=0.32, release=0.26}
+event = {confirm=0.12, release=0.65, cooldown=1.6}
+
+[geometry]
+history = 1.45
+recent = 0.45
+quality = 0.53
+min_trace = 0.12
+active_arm = 6
+active_leg = 9
+active_head = 2
+# 距离单位为人体参考尺度
+mouth = 0.32
+ear = 0.33
+contact = 0.36
+wrists = 0.34
+hand_change = 0.065
+head_change = 0.065
+arm_span = 0.38
+wave_span = 0.22
+leg_span = 0.42
+leg_speed = 0.85
+jump_height = 0.15
+transition = 0.22
+fall_drop = 0.45
+fall_angle = 35
+fall_seconds = 0.95

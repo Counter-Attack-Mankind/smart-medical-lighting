@@ -47,6 +47,10 @@ class FusionAnalyzer:
 
     @staticmethod
     def _pose(module):
+        analysis = (module or {}).get("analysis") or {}
+        if "intensity" in analysis:
+            score = analysis.get("activity_score")
+            return None, None if score is None else min(1., 1.6*score-.5)
         return None, cfg.POSE_AROUSAL.get(((module or {}).get("analysis") or {}).get("motion_state"))
 
     @staticmethod
@@ -93,7 +97,7 @@ class FusionAnalyzer:
             "lighting_request_matches": [],
             "observation_id": None,
         }
-        if not text:
+        if not text or transcription.get("is_current") is False or not (module or {}).get("available"):
             return (None, None), empty
         categories, alerts, valence_terms = [], [], []
         for name, settings in cfg.SEMANTIC_CATEGORIES.items():
@@ -138,7 +142,8 @@ class FusionAnalyzer:
         analysis = (module or {}).get("analysis") or {}
         arousal = cfg.PROSODY_AROUSAL.get(analysis.get("expression_intensity"))
         valence = None
-        emotion = str(((analysis.get("transcription") or {}).get("emotion") or "")).lower()
+        transcription = analysis.get("transcription") or {}
+        emotion = str(transcription.get("emotion") or "").lower() if transcription.get("is_current", True) else ""
         for name, score in cfg.SENSEVOICE_EMOTION.items():
             if name in emotion:
                 valence, bonus = score
@@ -150,8 +155,8 @@ class FusionAnalyzer:
             for event in sound.get("events") or []:
                 name = event.get("class_name") or event.get("name") or event.get("label")
                 context += cfg.YAMNET_AROUSAL_BONUS.get(name, 0.0) * float(event.get("score", 0.0))
-            if context:
-                arousal = (0.0 if arousal is None else arousal) + context * cfg.YAMNET_CONTEXT_SCALE
+            if context and arousal is not None:
+                arousal = arousal + context * cfg.YAMNET_CONTEXT_SCALE
                 arousal = max(-1.0, min(1.0, arousal))
         return valence, arousal
 
@@ -172,6 +177,7 @@ class FusionAnalyzer:
         if not temporal_active:
             return self.confirmed_state, "snapshot"
         if candidate == "unknown":
+            self.candidate_state, self.candidate_since = None, None
             self.insufficient_since = timestamp if self.insufficient_since is None else self.insufficient_since
             if timestamp - self.insufficient_since >= cfg.INSUFFICIENT_TIMEOUT_SECONDS:
                 self.confirmed_state, self.confirmed_since = "unknown", timestamp
@@ -216,7 +222,13 @@ class FusionAnalyzer:
                     alpha = 1.0 - math.exp(-min(dt, 0.5) / cfg.SMOOTHING_TIME_CONSTANT_SECONDS)
                     self.smoothed[dimension] += alpha * (raw - self.smoothed[dimension])
             self.last_signature, self.last_evidence_time = signature, timestamp
+        for dimension, value in fused.items():
+            if value is None:
+                self.smoothed[dimension] = None
         candidate = self._state(self.smoothed["valence"], self.smoothed["arousal"], self.confirmed_state)
+        contributors = {name for row in effective.values() for name, weight in row.items() if weight}
+        if temporal_active and len(contributors) < cfg.MIN_MODALITIES:
+            candidate = "unknown"
         confirmed, status = self._fsm(candidate, timestamp, temporal_active, new_evidence)
         if temporal_active and new_evidence and all(self.smoothed[d] is not None for d in self.smoothed):
             self.trajectory.append({"timestamp": float(timestamp), **self.smoothed})

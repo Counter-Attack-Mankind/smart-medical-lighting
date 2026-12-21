@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from config import system_config as cfg
 from src.system.perception_system import PerceptionSystem
@@ -20,7 +20,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 class LightingModeRequest(BaseModel):
-    mode: Literal["manual", "automatic"]
+    mode: Literal["manual", "automatic", "physical"]
 
 
 class ManualLightingRequest(BaseModel):
@@ -35,7 +35,13 @@ class SourceRequest(BaseModel):
 
 
 class PlaybackRequest(BaseModel):
-    action: Literal["play", "pause", "replay", "stop"]
+    action: Literal["play", "pause", "replay", "stop", "seek"]
+    seconds: float | None = Field(None, ge=0)
+
+
+class DeviceRequest(BaseModel):
+    key: Literal["power", "brightness", "temperature"]
+    value: StrictBool | StrictInt
 
 
 def create_app(perception_system=None, manage_lifespan=True):
@@ -53,7 +59,7 @@ def create_app(perception_system=None, manage_lifespan=True):
 
     application = FastAPI(
         title="Smart Medical Lighting",
-        version="0.5.3",
+        version="0.6.0",
         lifespan=lifespan,
     )
     application.state.perception_system = system
@@ -126,6 +132,21 @@ def create_app(perception_system=None, manage_lifespan=True):
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
+    @application.post("/api/lighting/device")
+    def device(request: DeviceRequest):
+        key, value = request.key, request.value
+        if key == "power":
+            valid = type(value) is bool
+        else:
+            valid = type(value) is int and int(key == "brightness") <= value <= 100
+        if not valid:
+            raise HTTPException(422, "电源需布尔值，亮度 1–100，色温 0–100")
+        try:
+            system.lighting_controller.bridge.manual(key, value)
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"accepted": True}
+
     @application.post("/api/source/live")
     async def use_live_source(_request: SourceRequest):
         return {"source": await asyncio.to_thread(system.select_source, "live")}
@@ -152,7 +173,7 @@ def create_app(perception_system=None, manage_lifespan=True):
     @application.post("/api/source/control")
     async def control_source(request: PlaybackRequest):
         try:
-            return {"source": system.control_source(request.action)}
+            return {"source": await asyncio.to_thread(system.control_source, request.action, request.seconds)}
         except RuntimeError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         except ValueError as error:

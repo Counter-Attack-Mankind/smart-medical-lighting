@@ -46,6 +46,8 @@
 
     function setControlAvailability() {
         const disabled = !connected || requestInFlight;
+        byId("mode-physical").disabled = disabled;
+        byId("manual-device").disabled = disabled || backendState?.mode !== "manual" || !backendState?.device?.connected;
         byId("mode-manual").disabled = disabled;
         byId("mode-automatic").disabled = disabled;
         byId("lux-slider").disabled = disabled || backendState?.mode !== "manual";
@@ -77,7 +79,19 @@
         backendState = {...lighting};
         const manual = lighting.mode === "manual";
         byId("mode-manual").classList.toggle("active", manual);
-        byId("mode-automatic").classList.toggle("active", !manual);
+        byId("mode-automatic").classList.toggle("active", lighting.mode === "automatic");
+        byId("mode-physical").classList.toggle("active", lighting.mode === "physical");
+        const lamp = lighting.device || {}, d = lamp.dps || {};
+        byId("lamp-link").textContent = lamp.connected ? "在线" : "离线";
+        byId("target-k").textContent = lighting.target_k;
+        byId("lamp-read").textContent = lamp.connected
+            ? `实体回读 · ${d.power ? "开":"关"} · 亮度 ${d.brightness_percent ?? "--"}% · 色温 ${d.temperature_percent ?? "--"}%`
+            : (lamp.error || "等待灯具响应");
+        byId("power").textContent = d.power ? "关灯" : "开灯";
+        for (const key of ["brightness","temperature"]) {
+            const input = byId(key);
+            if (!input.matches(":active") && d[key+"_percent"] != null) input.value = d[key+"_percent"];
+        }
         if ((!editing && !requestInFlight) || forceEditor) {
             byId("lux-slider").value = lighting.target_lux ?? 0;
             byId("lighting-target").textContent = lighting.target_lux ?? "--";
@@ -86,6 +100,10 @@
         byId("lighting-reason").textContent = reasonText(lighting.reason);
         byId("lighting-status").textContent = lighting.status === "confirmed" ? "已确认" : (lighting.status === "holding" ? "保持当前值" : (lighting.status || "--"));
         renderBulb(lighting.current_lux);
+        if (lighting.current_lux) {
+            const cool = (lighting.target_k-2700)/3800;
+            byId("bulb-glass").style.fill = `hsl(${40+cool*10} 90% ${55+cool*40}%)`;
+        }
         setControlAvailability();
     }
 
@@ -140,6 +158,11 @@
         bound = true;
         byId("mode-manual").addEventListener("click", () => changeMode("manual"));
         byId("mode-automatic").addEventListener("click", () => changeMode("automatic"));
+        byId("mode-physical").onclick = () => changeMode("physical");
+        const command = (key,value) => postJSON("/api/lighting/device",{key,value})
+            .then(()=>feedback("指令已提交，请查看实体回读",false)).catch(e=>feedback(e.message,true));
+        byId("power").onclick = () => command("power",!backendState.device.dps.power);
+        for (const key of ["brightness","temperature"]) byId(key).onchange = e=>command(key,Number(e.target.value));
         const slider = byId("lux-slider");
         slider.addEventListener("pointerdown", () => { editing = true; });
         slider.addEventListener("touchstart", () => { editing = true; }, {passive: true});

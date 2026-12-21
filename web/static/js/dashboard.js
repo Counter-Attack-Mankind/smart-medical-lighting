@@ -11,7 +11,7 @@
         unavailable: "不可用", no_speech: "无语音", speaking: "正在说话", processing: "正在转写",
         transcribed: "已转写", untranscribed: "未获得转写", normal_intensity: "正常强度",
         high_intensity: "高强度", low_intensity: "低强度", walking: "行走", pacing_candidate: "踱步候选",
-        repetitive_motion: "重复运动", standing_up: "起身", sitting_down: "坐下", manual: "手动", automatic: "自动",
+        repetitive_motion: "重复运动", standing_up: "起身", sitting_down: "坐下", manual: "手动", automatic: "模拟自动", physical: "实体自动",
         pleasant_active: "愉悦活跃候选", tense_active: "紧张烦躁候选", low_negative: "低落消沉候选", calm_relaxed: "平静放松候选",
     };
     let chart = null;
@@ -74,9 +74,12 @@
         const personAbsent = module.available && module.target_detected === false;
         byId("pose-posture").textContent = personAbsent ? "未检测到人体" : translated(analysis?.posture);
         byId("pose-motion").textContent = staticImage ? "不适用" : (personAbsent ? "--" : translated(analysis?.motion_state));
-        const behaviors = analysis?.behaviors || {};
-        const active = Object.entries(behaviors).filter(([, value]) => value === true).map(([name]) => translated(name));
-        byId("pose-behavior").textContent = staticImage ? "不适用" : (active.length ? active.join("、") : (analysis ? "未检测到" : "--"));
+        byId("pose-behavior").textContent = analysis?.action
+            ? `${analysis.action} · ${fmt(100*analysis.action_score,0)}% · ${fmt(analysis.duration)} s`
+            : (analysis?.action_status || "--");
+        const scores = analysis?.intensity || {};
+        byId("regions").textContent = [analysis?.view || "--", ...["上肢","下肢","躯干","全身"].map(k => k+" "+fmt(scores[k]))].join(" · ");
+        if (byId("pose-debug").parentElement.open) byId("pose-debug").textContent = JSON.stringify(analysis,null,2);
         byId("pose-performance").textContent = staticImage && module.inference_ms !== null && module.inference_ms !== undefined
             ? `${fmt(module.inference_ms)} ms（单次）`
             : `${fmt(performance.pose_fps)} FPS / ${fmt(module.inference_ms)} ms`;
@@ -94,26 +97,17 @@
         }
         const analysis = module.available ? module.analysis : null;
         const faceAbsent = module.available && module.target_detected === false;
-        byId("face-expression-label").textContent = staticImage ? "瞬时表情候选" : "稳定表情候选";
-        byId("face-expression").textContent = faceAbsent ? "未检测到人脸" : translated(staticImage ? analysis?.raw_expression : analysis?.stable_expression);
-        byId("face-activity").textContent = staticImage ? "不适用" : fmt(analysis?.face_activity_score, 2);
-        const head = analysis?.head_pose;
-        byId("face-head").textContent = head ? `${fmt(head.yaw)}° / ${fmt(head.pitch)}° / ${fmt(head.roll)}°` : "--";
+        byId("face-expression-label").textContent = staticImage ? "静态测试（重复单帧）" : "动态表情";
+        byId("face-expression").textContent = faceAbsent ? "未检测到人脸" : analysis?.label || "--";
+        byId("face-activity").textContent = analysis?.top3 ? fmt(analysis.top3[0][1]*100)+"%" : "--";
+        byId("face-head").textContent = staticImage ? "单帧" : (analysis?.samples ?? 0)+"/16";
         byId("face-performance").textContent = staticImage && module.inference_ms !== null && module.inference_ms !== undefined
             ? `${fmt(module.inference_ms)} ms（单次）`
             : `${fmt(performance.face_fps)} FPS / ${fmt(module.inference_ms)} ms`;
-        const input = analysis?.detection_input;
-        byId("face-input-region").textContent = input?.source === "pose_head_roi"
-            ? `Pose头部ROI ${(clamp01(input.reliability) * 100).toFixed(0)}%`
-            : (analysis ? "全图回退" : "--");
+        byId("face-input-region").textContent = fmt(analysis?.mae_ms)+" ms";
         setProgress("face-reliability", "face-reliability-text", analysis?.reliability?.score);
-        ["happy", "sad", "angry", "surprised", "neutral"].forEach((name) => {
-            setProgress(`face-score-${name}`, `face-score-${name}-text`, analysis?.expression_scores?.[name]);
-        });
-        const debug = analysis?.expression_debug;
-        byId("face-expression-debug").textContent = debug
-            ? `规则竞争：${debug.sadness_pattern === "crying_like" ? "哭泣样组合" : (debug.sadness_pattern === "mild_sad" ? "轻度悲伤组合" : "无悲伤组合")}；哭泣样分数 ${fmt(debug.cry_score, 2)}；开心抑制 ${(clamp01(debug.happy_suppression) * 100).toFixed(0)}%`
-            : "规则竞争调试：--";
+        byId("top3").textContent = "Top 3 · "+(analysis?.top3 || []).map(([k,v])=>k+" "+fmt(v*100)+"%").join(" / ");
+        if (byId("face-debug").parentElement.open) byId("face-debug").textContent = JSON.stringify(analysis,null,2);
     }
 
     function eventRows(events) {
@@ -152,6 +146,7 @@
             return;
         }
         setBadge("audio-status", module);
+        if(source?.type==="video" && !source.has_audio) byId("audio-status").textContent="无音频输入";
         const analysis = module.analysis || null;
         byId("speech-active").textContent = analysis?.speech_active === true ? "检测到" : (analysis?.speech_active === false ? "未检测到" : "--");
         byId("speech-state").textContent = translated(analysis?.speech_state);
@@ -461,7 +456,11 @@
         if (!source) return;
         const position = Number(source.position_seconds || 0), duration = Number(source.duration_seconds || 0);
         const progress = Number(source.progress);
-        byId("source-progress-bar").style.width = `${Number.isFinite(progress) ? Math.max(0, Math.min(100, progress * 100)) : 0}%`;
+        const seek = byId("seek");
+        seek.disabled = source.type !== "video" || !duration;
+        seek.max = duration || 100;
+        if (!seek.matches(":active")) seek.value = position;
+        byId("mode-physical").hidden = source.type === "image";
         const audioNote = source.audio_status === "ffmpeg_unavailable" ? " / FFmpeg 不可用" : (source.audio_status === "no_audio_track" ? " / 无音轨" : (source.audio_status === "extraction_failed" ? " / 音轨提取失败" : ""));
         const stateLabel = {playing: "播放中", paused: "已暂停", stopped: "已停止", finished: "播放结束", ready: "等待分析", analyzed: "静态分析完成"}[source.state] || source.state;
         byId("source-status").textContent = `${source.name || source.type} / ${stateLabel}${duration ? ` / ${position.toFixed(1)}s / ${duration.toFixed(1)}s` : ""}${audioNote}`;
@@ -474,6 +473,11 @@
             byId("source-feedback").textContent = `素材操作失败：${error.message}`;
             byId("source-feedback").className = "source-feedback px-3 pb-2 text-danger";
         };
+        byId("seek").addEventListener("change", e => {
+            const seconds = Number(e.target.value);
+            seekMaterialAudio(seconds);
+            postSource("/api/source/control", {action:"seek",seconds}).then(data=>updateSource(data.source)).catch(failed);
+        });
         byId("source-live").addEventListener("click", () => {
             resetMaterialAudio("正在切换到实时设备", true);
             postSource("/api/source/live", {type: "live"}).then((data) => {
@@ -543,13 +547,16 @@
         byId("microphone-device-status").textContent = microphone
             ? `麦克风：${microphone.name} / ${microphone.connected ? "已连接" : "已断开"} / ${microphone.capture_sample_rate} Hz → ${microphone.output_sample_rate} Hz 单声道`
             : (source.type === "live" ? "麦克风：不可用" : "麦克风：素材模式未启用");
+        byId("hardware").textContent = [source.type==="live" ? (camera?.connected ? "相机在线":"相机离线") : "素材",
+            performance.gpu ? "GPU "+fmt(performance.vram_mb,0)+" MB":"GPU --",
+            data.lighting?.device?.connected ? "灯具在线":"灯具离线", data.system.status].join(" · ");
         updatePose(data.pose || {}, performance, source);
         updateFace(data.face || {}, performance, source);
         updateAudio(data.audio || {}, data.fusion?.semantic || {}, source);
         updateFusion(data.fusion || {});
         drawWaveform(data.waveform || {}, source);
         window.LightingControls.update(data.lighting);
-        byId("summary-state").textContent = translated(data.fusion?.confirmed_state || data.fusion?.state_candidate);
+        byId("summary-state").textContent = data.fusion?.status === "insufficient" ? "信息不足" : translated(data.fusion?.confirmed_state).replace("候选","");
         byId("summary-hint").textContent = fusionMessage(data.fusion?.message);
         byId("summary-lux").textContent = data.lighting?.current_lux ?? "--";
         byId("summary-mode").textContent = translated(data.lighting?.mode);

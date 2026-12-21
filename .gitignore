@@ -50,3 +50,12 @@ Thumbs.db
 # Local temporary files
 .temp/
 .tools/
+
+private/
+devices.json
+tinytuya.json
+tuya-raw.json
+snapshot.json
+*.mov
+*.webm
+uploads/

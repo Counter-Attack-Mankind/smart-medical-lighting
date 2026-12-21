@@ -1,28 +1,43 @@
 """Rate-limited virtual lighting controller with manual priority."""
 
 import time
-from config import lighting_config as cfg
+from src.lighting.bridge import LampBridge
+from config import fusion_config, lighting_config as cfg
 
 
 class LightingController:
     def __init__(self):
-        self.mode, self.current_lux, self.target_lux = "manual", cfg.DEFAULT_LUX, cfg.DEFAULT_LUX
-        self.reason, self.status, self.last_update, self.last_request_signature = "manual default", "confirmed", None, None
+        self.mode, self.current_lux, self.target_lux = "automatic", cfg.DEFAULT_LUX, cfg.DEFAULT_LUX
+        self.reason, self.status, self.last_update, self.last_request_signature = "automatic fusion control", "holding", None, None
+        self.kelvin = 4000
+        self.bridge = LampBridge()
+
+    def start(self):
+        self.bridge.start()
+
+    def close(self):
+        self.bridge.close()
+
+    def suspend(self):
+        self.bridge.target = None
 
     def reset_timebase(self):
-        self.last_update = None
+        self.last_update = self.last_request_signature = None
+        self.target_lux = self.current_lux
+        self.kelvin = 4000
 
     def set_mode(self, mode):
-        if mode not in ("manual", "automatic"):
-            raise ValueError("mode must be manual or automatic")
-        self.mode, self.reason, self.status = mode, ("automatic fusion control" if mode == "automatic" else "manual control"), "confirmed"
+        if mode not in ("manual", "automatic", "physical"):
+            raise ValueError("invalid mode")
+        self.bridge.switch(mode)
+        self.mode, self.reason, self.status = mode, ("automatic fusion control" if mode != "manual" else "manual control"), "confirmed"
 
     def set_manual_lux(self, value):
-        if self.mode != "manual":
-            raise RuntimeError("manual lux requires manual mode")
         value = float(value)
         if not cfg.MIN_LUX <= value <= cfg.MAX_LUX:
             raise ValueError("lux is outside the allowed range")
+        if self.mode != "manual":
+            raise RuntimeError("manual lux requires manual mode")
         self.target_lux = self.current_lux = value
         self.reason, self.status = "manual target", "confirmed"
 
@@ -49,8 +64,15 @@ class LightingController:
     def update(self, fusion=None, timestamp=None):
         timestamp = time.perf_counter() if timestamp is None else float(timestamp)
         dt, self.last_update = (0.0 if self.last_update is None else max(0.0, timestamp - self.last_update)), timestamp
-        if self.mode == "automatic":
+        if self.mode != "manual":
             target, self.reason = self._automatic_target(fusion)
+            state = (fusion or {}).get("confirmed_state")
+            if state in cfg.STATE_K and (fusion or {}).get("status") == "confirmed":
+                self.kelvin = cfg.STATE_K[state]
+            if (fusion or {}).get("status") == "insufficient" and not fusion.get("semantic", {}).get("lighting_request"):
+                target = None
+                self.target_lux = self.current_lux
+                self.reason = "insufficient information; holding illuminance"
             if target is not None:
                 self.target_lux = max(cfg.MIN_LUX, min(cfg.MAX_LUX, float(target)))
             self.status = "confirmed" if target is not None else "holding"
@@ -58,7 +80,13 @@ class LightingController:
         rate = cfg.RISE_RATE_LUX_PER_SECOND if difference >= 0 else cfg.FALL_RATE_LUX_PER_SECOND
         step = min(abs(difference), rate * min(dt, 0.5))
         self.current_lux += step if difference >= 0 else -step
+        contributors = {name for row in (fusion or {}).get("effective_weights", {}).values()
+                        for name, weight in row.items() if weight}
+        safe = (self.mode == "physical" and len(contributors) >= fusion_config.MIN_MODALITIES
+                and fusion.get("status") == "confirmed"
+                and fusion.get("confirmed_state") in cfg.STATE_K)
+        self.bridge.target = (time.monotonic(), self.current_lux, self.kelvin) if safe else None
         return self.snapshot()
 
     def snapshot(self):
-        return {"mode": self.mode, "current_lux": round(self.current_lux, 2), "target_lux": round(self.target_lux, 2), "reason": self.reason, "status": self.status, "is_simulated": True}
+        return {"mode": self.mode, "current_lux": round(self.current_lux, 2), "target_lux": round(self.target_lux, 2), "reason": self.reason, "status": self.status, "target_k": self.kelvin, "device": self.bridge.status, "is_simulated": self.mode != "physical"}

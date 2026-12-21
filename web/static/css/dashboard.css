@@ -102,3 +102,9 @@ body {
 .source-feedback { font-size: .78rem; }
 .source-volume { width: 118px; color: var(--muted); font-size: .75rem; white-space: nowrap; }
 .source-volume .form-range { min-width: 70px; margin: 0; }
+
+details pre { max-height: 180px; margin-top: .5rem; font-size: .76rem; }
+#manual-device { display:flex; align-items:center; gap:.8rem; flex-wrap:wrap; font-size:.8rem; }
+#manual-device input { display:block; width:105px; }
+.nav-metrics { flex-wrap:wrap; }
+#seek { width:140px; }

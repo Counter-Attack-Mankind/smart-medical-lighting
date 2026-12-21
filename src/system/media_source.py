@@ -29,6 +29,7 @@ class MediaFileSource:
         self.frame_index, self.audio_index = 0, 0
         self.audio_samples, self.has_audio = np.empty(0, dtype=np.float32), False
         self.audio_status = "not_applicable"
+        self.preview = False
         self.capture, self.image, self.fps = None, None, 0.0
         if self.kind == "image":
             self.image = cv2.imread(str(self.path))
@@ -76,13 +77,13 @@ class MediaFileSource:
             Path(temporary.name).unlink(missing_ok=True)
 
     def _clock_position(self):
-        if self.paused:
+        if self.paused or self.finished or self.stopped:
             return self.position_seconds
         return max(0.0, time.perf_counter() - self.timeline_origin)
 
     def read(self):
         with self.lock:
-            if self.stopped or self.paused or self.finished:
+            if self.stopped or (self.paused and not self.preview) or self.finished:
                 return None
             if self.kind == "image":
                 if self.frame_index:
@@ -98,8 +99,10 @@ class MediaFileSource:
                     self.finished = True
                     return None
                 self.frame_index += 1
-            self.position_seconds = min(self.duration_seconds, self.frame_index / self.fps)
-            return frame, time.perf_counter()
+            if not self.preview:
+                self.position_seconds = min(self.duration_seconds, self.frame_index / self.fps)
+            self.preview = False
+            return frame, (self.frame_index-1)/self.fps
 
     def read_audio_block(self):
         with self.lock:
@@ -129,13 +132,14 @@ class MediaFileSource:
                 self.position_seconds = self._clock_position()
                 self.paused, self.pause_started = True, time.perf_counter()
 
-    def replay(self):
+    def replay(self, seconds=0, paused=False):
         with self.lock:
             if self.capture is not None:
-                self.capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
-            self.frame_index = self.audio_index = 0
-            self.position_seconds, self.timeline_origin = 0.0, time.perf_counter()
-            self.paused, self.stopped, self.finished = False, False, False
+                self.capture.set(cv2.CAP_PROP_POS_FRAMES, int(seconds*self.fps))
+            self.frame_index, self.audio_index = int(seconds*self.fps), int(seconds*self.sample_rate)
+            self.position_seconds, self.timeline_origin = seconds, time.perf_counter()-seconds
+            self.preview = paused
+            self.paused, self.stopped, self.finished = paused, False, False
 
     def stop(self):
         with self.lock:
@@ -146,6 +150,7 @@ class MediaFileSource:
         with self.lock:
             position = self._clock_position() if not self.stopped else self.position_seconds
             if self.kind == "image":
+                position = 0.0
                 state = "analyzed" if self.frame_index else "ready"
             else:
                 state = "stopped" if self.stopped else ("paused" if self.paused else ("finished" if self.finished else "playing"))

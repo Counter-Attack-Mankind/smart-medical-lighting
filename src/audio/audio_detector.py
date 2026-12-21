@@ -214,7 +214,7 @@ class AudioDetector:
                     queue_size=cfg.MICROPHONE_QUEUE_SIZE,
                 )
             except Exception:
-                if hasattr(self.yamnet_detector, "close"):
+                if yamnet_detector is None and hasattr(self.yamnet_detector, "close"):
                     self.yamnet_detector.close()
                 raise
         self.last_timestamp = None
@@ -472,11 +472,11 @@ class AudioDetector:
             "processed_time": float(time.perf_counter()),
         }
 
-    def close(self):
+    def close(self, keep_models=False):
         if self.closed:
             return
         self.asr_executor.shutdown(wait=True, cancel_futures=True)
-        if hasattr(self.yamnet_detector, "close"):
+        if not keep_models and hasattr(self.yamnet_detector, "close"):
             self.yamnet_detector.close()
         if self.microphone is not None:
             self.microphone.release()

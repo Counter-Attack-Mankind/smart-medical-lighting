@@ -17,3 +17,12 @@ STATE_TARGET_LUX = {
 REST_INTENT_LUX = 100.0
 LIGHTING_REQUEST_LUX = {"off": 0.0, "on": 300.0}
 RELATIVE_REQUEST_STEP_LUX = 100.0
+
+# 未标定的理论目标及设备相对映射
+K_RANGE = (2700, 6500)
+STATE_K = dict(tense_active=3300, pleasant_active=4500, low_negative=5000,
+               calm_relaxed=3000, neutral=4000)
+POLL_SECONDS = 6
+COMMAND_INTERVAL = 1.5
+STEP_PERCENT = 5
+DEADBAND_PERCENT = 3

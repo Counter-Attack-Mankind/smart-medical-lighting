@@ -1,6 +1,7 @@
 """Shared-device perception runtime with latest-result caches."""
 
 import copy
+import logging
 import threading
 import time
 from collections import deque
@@ -22,10 +23,8 @@ from src.audio.audio_analyzer import AudioAnalyzer
 from src.audio.audio_detector import AudioDetector
 from src.face.face_analyzer import FaceAnalyzer
 from src.face.face_detector import FaceDetector
-from src.face.face_visualizer import draw_face
 from src.pose.pose_analyzer import PoseAnalyzer
 from src.pose.pose_detector import PoseDetector
-from src.pose.pose_visualizer import draw_pose
 from src.system.fusion_analyzer import FusionAnalyzer
 from src.system.lighting_controller import LightingController
 from src.system.media_source import MediaFileSource
@@ -70,6 +69,8 @@ class PerceptionSystem:
         face_analyzer_factory=FaceAnalyzer,
         audio_analyzer_factory=AudioAnalyzer,
     ):
+        self.models = {}
+        self.transition = threading.RLock()
         self.camera_factory = camera_factory
         self.pose_detector_factory = pose_detector_factory
         self.face_detector_factory = face_detector_factory
@@ -79,10 +80,7 @@ class PerceptionSystem:
         self.audio_analyzer_factory = audio_analyzer_factory
 
         self.lock = threading.RLock()
-        self.analysis_lock = threading.Lock()
         self.frame_condition = threading.Condition(threading.Lock())
-        self.head_roi_condition = threading.Condition(threading.Lock())
-        self.head_roi_cache = {}
         self.stop_event = threading.Event()
         self.threads = []
         self.running = False
@@ -187,9 +185,16 @@ class PerceptionSystem:
             self.errors[module] = message
             if self.running:
                 self.status = "degraded"
+        logging.getLogger("uvicorn.error").error("%s: %s", module, message)
         self.add_event("system_error", f"{module}不可用：{message}")
 
-    def start(self):
+    def clock(self):
+        media = self.media_source
+        if media and media.kind == "video":
+            return media._clock_position()
+        return time.perf_counter()
+
+    def start(self, resume=None, seconds=0, paused=False, stopped=False):
         with self.lock:
             if self.running:
                 return
@@ -209,7 +214,7 @@ class PerceptionSystem:
                     device_name=cfg.CAMERA_NAME,
                 )
                 if self.source_spec["type"] == "live"
-                else MediaFileSource(self.source_spec["path"], audio_cfg.SAMPLE_RATE, audio_cfg.BLOCK_SIZE)
+                else resume or MediaFileSource(self.source_spec["path"], audio_cfg.SAMPLE_RATE, audio_cfg.BLOCK_SIZE)
             )
             self.media_source = self.camera if isinstance(self.camera, MediaFileSource) else None
         except Exception as error:
@@ -219,8 +224,12 @@ class PerceptionSystem:
         if self.camera is not None:
             pose_detector = None
             try:
-                pose_detector = self.pose_detector_factory()
-                self.pose_analyzer = self.pose_analyzer_factory()
+                if self.pose_detector_factory is PoseDetector:
+                    from src.pose.runtime import BodyStream
+                    pose_detector = BodyStream(self.models)
+                else:
+                    pose_detector = self.pose_detector_factory()
+                    self.pose_analyzer = self.pose_analyzer_factory()
                 self.pose_detector = pose_detector
             except Exception as error:
                 self._record_error("pose", error)
@@ -233,8 +242,12 @@ class PerceptionSystem:
                 self.pose_analyzer = None
             face_detector = None
             try:
-                face_detector = self.face_detector_factory()
-                self.face_analyzer = self.face_analyzer_factory()
+                if self.face_detector_factory is FaceDetector:
+                    from src.face.runtime import ExpressionStream
+                    face_detector = ExpressionStream(self.models)
+                else:
+                    face_detector = self.face_detector_factory()
+                    self.face_analyzer = self.face_analyzer_factory()
                 self.face_detector = face_detector
             except Exception as error:
                 self._record_error("face", error)
@@ -251,13 +264,16 @@ class PerceptionSystem:
             enable_audio = self.source_spec["type"] == "live" or bool(self.media_source and self.media_source.has_audio)
             if not enable_audio:
                 raise LookupError("media has no audio track")
-            if self.source_spec["type"] == "live":
+            if self.audio_detector_factory is AudioDetector:
+                audio_detector = AudioDetector(start_microphone=self.media_source is None,
+                                               **self.models.get("audio", {}))
+                self.models["audio"] = {k: getattr(audio_detector,k) for k in
+                                        ("vad_detector","asr_detector","yamnet_detector")}
+                audio_detector.reset()
+            elif self.source_spec["type"] == "live":
                 audio_detector = self.audio_detector_factory()
             else:
-                try:
-                    audio_detector = self.audio_detector_factory(start_microphone=False)
-                except TypeError:
-                    audio_detector = self.audio_detector_factory()
+                audio_detector = self.audio_detector_factory(start_microphone=False)
             audio_analyzer = self.audio_analyzer_factory()
             self.audio_detector = audio_detector
             self.audio_analyzer = audio_analyzer
@@ -273,6 +289,11 @@ class PerceptionSystem:
             self.audio_detector = None
             self.audio_analyzer = None
 
+        if self.media_source and self.media_source.kind == "video":
+            self.media_source.replay(seconds, paused)
+            if stopped:
+                self.media_source.stop()
+        self.lighting_controller.start()
         workers = [("system-monitor", self._monitor_loop), ("fusion-lighting", self._fusion_loop)]
         if self.camera is not None:
             workers.append(("camera-capture", self._camera_loop))
@@ -291,6 +312,7 @@ class PerceptionSystem:
             self.status = "running" if workers and not self.errors else "degraded"
         for thread in self.threads:
             thread.start()
+        logging.getLogger("uvicorn.error").info("输入 %s，已加载 %s", self.source_spec["type"], list(self.models))
         self.add_event("system", "统一感知系统已启动")
 
     def _camera_loop(self):
@@ -307,7 +329,7 @@ class PerceptionSystem:
                     self.frame_sequence += 1
                     self.latest_frame = (self.frame_sequence, captured_at, frame)
                     self.frame_condition.notify_all()
-                self.camera_rate.tick(captured_at)
+                self.camera_rate.tick()
                 next_time += interval
                 delay = next_time - time.perf_counter()
                 if delay > 0:
@@ -331,6 +353,9 @@ class PerceptionSystem:
                 "pose_fps": self.pose_rate.value(now),
                 "face_fps": self.face_rate.value(now),
             }
+            if "body" in self.models or "mae" in self.models:
+                import torch
+                performance.update(gpu=torch.cuda.get_device_name(), vram_mb=torch.cuda.memory_allocated()/2**20)
             with self.lock:
                 self.performance = performance
             self.stop_event.wait(1.0)
@@ -340,7 +365,11 @@ class PerceptionSystem:
         fusion_interval = 1.0 / fusion_cfg.FUSION_HZ
         next_fusion = 0.0
         while not self.stop_event.is_set():
-            now = time.perf_counter()
+            now = self.clock()
+            if self.media_source and (self.media_source.paused or self.media_source.finished or self.media_source.stopped):
+                self.lighting_controller.suspend()
+                self.stop_event.wait(interval)
+                continue
             with self.lock:
                 if now >= next_fusion:
                     old_state = self.fusion.get("confirmed_state")
@@ -361,7 +390,8 @@ class PerceptionSystem:
                 else:
                     state_changed, new_alerts = False, []
                 old_target = self.lighting.get("target_lux")
-                self.lighting = self.lighting_controller.update(self.fusion, now)
+                if self.source_spec["type"] != "image" and not (self.media_source and self.media_source.paused):
+                    self.lighting = self.lighting_controller.update(self.fusion, now)
                 changed = old_target != self.lighting.get("target_lux")
                 lighting = copy.deepcopy(self.lighting)
             if changed:
@@ -390,11 +420,7 @@ class PerceptionSystem:
             ):
                 return None
             sequence, captured_at, frame = self.latest_frame
-            return sequence, captured_at, frame.copy()
-
-    def _video_timestamp_ms(self, captured_at, detector):
-        value = int((captured_at - self.start_time) * 1000.0)
-        return max(value, detector.last_timestamp_ms + 1)
+            return sequence, captured_at, frame
 
     @staticmethod
     def _pose_head_roi(result, frame_shape, sequence, captured_at):
@@ -471,25 +497,6 @@ class PerceptionSystem:
             "valid_head_points": len(valid_head),
         }
 
-    def _store_head_roi(self, sequence, roi):
-        with self.head_roi_condition:
-            self.head_roi_cache[int(sequence)] = roi
-            while len(self.head_roi_cache) > face_cfg.POSE_HEAD_ROI_CACHE_SIZE:
-                self.head_roi_cache.pop(min(self.head_roi_cache))
-            self.head_roi_condition.notify_all()
-
-    def _matching_head_roi(self, sequence):
-        if not face_cfg.POSE_HEAD_ROI_ENABLED or self.pose_detector is None:
-            return None
-        deadline = time.perf_counter() + face_cfg.POSE_HEAD_ROI_WAIT_SECONDS
-        with self.head_roi_condition:
-            while sequence not in self.head_roi_cache and not self.stop_event.is_set():
-                remaining = deadline - time.perf_counter()
-                if remaining <= 0:
-                    break
-                self.head_roi_condition.wait(remaining)
-            return copy.deepcopy(self.head_roi_cache.get(sequence))
-
     def _pose_loop(self):
         self._video_loop(
             "pose", cfg.POSE_TARGET_HZ, self.pose_detector,
@@ -504,6 +511,7 @@ class PerceptionSystem:
 
     def _video_loop(self, module, target_hz, detector, analyzer, rate_meter):
         last_sequence = -1
+        previous_action = None
         next_time = time.perf_counter()
         interval = 1.0 / target_hz
         try:
@@ -516,58 +524,30 @@ class PerceptionSystem:
                     continue
                 sequence, captured_at, frame = item
                 last_sequence = sequence
-                timestamp_ms = self._video_timestamp_ms(captured_at, detector)
-                detection_frame = frame
-                roi = None
-                if module == "face":
-                    roi = self._matching_head_roi(sequence)
-                    if roi is not None:
-                        x1, y1, x2, y2 = roi["bbox_pixels"]
-                        detection_frame = frame[y1:y2, x1:x2].copy()
-                        roi["normalized_to_original"] = {
-                            "offset_x": x1, "offset_y": y1,
-                            "scale_x": x2 - x1, "scale_y": y2 - y1,
-                        }
                 inference_start = time.perf_counter()
-                result, timestamp_ms = detector.detect(detection_frame, timestamp_ms)
-                inference_ms = (time.perf_counter() - inference_start) * 1000.0
-                with self.analysis_lock:
-                    if module == "pose":
-                        self._store_head_roi(
-                            sequence,
-                            self._pose_head_roi(result, frame.shape, sequence, captured_at),
-                        )
-                        converted = analyzer.update(result, timestamp_ms, frame.shape)
-                        analysis = analyzer.analyze(converted)
-                        visual = draw_pose(frame.copy(), result)
-                    else:
-                        converted = analyzer.update(result, timestamp_ms, detection_frame.shape)
-                        analysis = analyzer.analyze(converted)
-                        if roi is not None:
-                            face_reliability = analysis["reliability"]["score"]
-                            weight = face_cfg.POSE_HEAD_ROI_RELIABILITY_WEIGHT
-                            combined_reliability = float(
-                                (1.0 - weight) * face_reliability
-                                + weight * roi["reliability"]
-                            )
-                            analysis["reliability"]["score"] = combined_reliability
-                            analysis["reliability"]["reliable"] = bool(
-                                analysis["reliability"]["reliable"]
-                                and combined_reliability >= face_cfg.RELIABILITY_THRESHOLD
-                            )
-                        analysis["detection_input"] = roi or {
-                            "source": "full_frame",
-                            "sequence": int(sequence),
-                            "captured_at": float(captured_at),
-                            "original_frame_size": [frame.shape[1], frame.shape[0]],
-                        }
-                        visual = draw_face(detection_frame.copy(), converted)
+                if analyzer is None:
+                    analysis, visual = detector.process(frame, captured_at, self.source_spec["type"] == "image")
+                else:
+                    # Compatibility for injected first-generation detectors.
+                    from src.pose.pose_visualizer import draw_pose
+                    from src.face.face_visualizer import draw_face
+                    timestamp = max(int(captured_at*1000), detector.last_timestamp_ms+1)
+                    result, timestamp = detector.detect(frame, timestamp)
+                    converted = analyzer.update(result, timestamp, frame.shape)
+                    analysis = analyzer.analyze(converted)
+                    visual = draw_pose(frame.copy(), result) if module == "pose" else draw_face(frame.copy(), converted)
+                inference_ms = (time.perf_counter()-inference_start)*1000
+                if module == "pose" and analysis.get("action") != previous_action:
+                    previous_action = analysis.get("action")
+                    if previous_action:
+                        self.add_event("action", previous_action, deduplicate=False)
                 encoded_ok, encoded = cv2.imencode(
                     ".jpg", visual,
                     [cv2.IMWRITE_JPEG_QUALITY, cfg.JPEG_QUALITY],
                 )
                 generated_at = time.perf_counter()
                 rate_meter.tick(generated_at)
+                generated_at = self.clock()
                 with self.lock:
                     self.records[module] = {
                         "analysis": self._json_safe(analysis),
@@ -601,11 +581,13 @@ class PerceptionSystem:
                         continue
                     samples, start_seconds, _end_seconds = block
                     detection = self.audio_detector.process_external_block(
-                        samples, self.media_source.timeline_origin + start_seconds
+                        samples, start_seconds
                     )
+                if self.media_source:
+                    detection["processed_time"] = self.clock()
                 frame = self.audio_analyzer.update(detection)
                 analysis = self.audio_analyzer.analyze(frame)
-                generated_at = time.perf_counter()
+                generated_at = self.clock()
                 samples = detection.get("samples")
                 discontinuity = bool(detection.get("discontinuity"))
                 if discontinuity:
@@ -710,6 +692,7 @@ class PerceptionSystem:
             and result_fresh
         )
         if self.source_spec["type"] == "image":
+            observation_age = result_age = 0.0
             result_fresh = fresh = True
         analysis = record["analysis"]
         data_available = not (
@@ -740,7 +723,7 @@ class PerceptionSystem:
             bool(reliability.get("reliable"))
             if isinstance(reliability, dict) and "reliable" in reliability else None
         )
-        if module == "pose" and isinstance(analysis, dict):
+        if module == "pose" and isinstance(analysis, dict) and "intensity" not in analysis:
             observation_reliable = (
                 bool(
                     target_detected
@@ -778,8 +761,8 @@ class PerceptionSystem:
         }
 
     def snapshot(self):
-        now = time.perf_counter()
         with self.lock:
+            now = self.clock()
             pose = self._module_snapshot("pose", now, cfg.POSE_RESULT_TTL_SECONDS)
             face = self._module_snapshot("face", now, cfg.FACE_RESULT_TTL_SECONDS)
             audio = self._module_snapshot("audio", now, cfg.AUDIO_RESULT_TTL_SECONDS)
@@ -793,11 +776,11 @@ class PerceptionSystem:
                 waveform_values and waveform_age is not None
                 and waveform_age <= cfg.AUDIO_RESULT_TTL_SECONDS
             )
-            lighting = copy.deepcopy(self.lighting)
+            lighting = self.lighting_controller.snapshot()
             history = copy.deepcopy(list(self.history))
             errors = copy.deepcopy(self.errors)
             status = self.status
-            uptime = now - self.start_time if self.start_time is not None else 0.0
+            uptime = time.perf_counter() - self.start_time if self.start_time is not None else 0.0
             performance = copy.deepcopy(self.performance)
             fusion = copy.deepcopy(self.fusion)
             source = self._source_snapshot()
@@ -849,7 +832,7 @@ class PerceptionSystem:
     def get_jpeg(self, module):
         if module not in self.jpeg:
             raise ValueError("Unknown video module")
-        now = time.perf_counter()
+        now = self.clock()
         with self.lock:
             item = self.jpeg[module]
             if self.source_spec["type"] != "image" and now - item["captured_at"] > cfg.VIDEO_FRAME_TTL_SECONDS:
@@ -858,6 +841,10 @@ class PerceptionSystem:
 
     def set_lighting_mode(self, mode):
         with self.lock:
+            if mode == "physical" and (self.source_spec["type"] == "image" or self.status not in ("running", "degraded")):
+                raise ValueError("当前输入不可启用实体自动控制")
+            if self.status in ("starting", "stopping"):
+                raise ValueError("输入源切换中")
             self.lighting_controller.set_mode(mode)
             self.lighting = self.lighting_controller.snapshot()
             result = copy.deepcopy(self.lighting)
@@ -876,11 +863,12 @@ class PerceptionSystem:
 
     def lighting_snapshot(self):
         with self.lock:
-            return copy.deepcopy(self.lighting)
+            return self.lighting_controller.snapshot()
 
     def _source_snapshot(self):
-        if self.media_source is not None:
-            snapshot = self.media_source.snapshot()
+        media = self.media_source
+        if media is not None:
+            snapshot = media.snapshot()
             snapshot["name"] = self.source_spec["name"]
             snapshot["revision"] = self.source_revision
             return snapshot
@@ -900,73 +888,75 @@ class PerceptionSystem:
         return path
 
     def select_source(self, source_type, path=None, owned=False, display_name=None):
+        with self.transition:
+            return self._select(source_type, path, owned, display_name)
+
+    def _select(self, source_type, path, owned, display_name, resume=None, seconds=0, paused=False, stopped=False):
         if source_type not in ("live", "video", "image"):
             raise ValueError("source type must be live, video, or image")
         if source_type != "live" and not path:
             raise ValueError("media path is required")
-        self.stop()
-        self.source_revision += 1
-        self.source_spec = {
-            "type": source_type,
-            "path": str(path) if path else None,
-            "name": display_name or (Path(path).name if path else "Live camera and microphone"),
-        }
-        self.owned_media_path = Path(path).resolve() if path and owned else None
-        self.records = {"pose": None, "face": None, "audio": None}
-        self.latest_frame, self.frame_sequence = None, 0
-        with self.head_roi_condition:
-            self.head_roi_cache.clear()
-        self.waveform, self.compressed_waveform = np.empty(0, dtype=np.float32), []
-        self.fusion_analyzer.reset()
-        self.last_semantic_alert_signature = None
-        self.lighting_controller.reset_timebase()
-        self.start()
+        if self.stop(switching=True, preserve_media=resume is not None) is False:
+            raise RuntimeError("上一输入源仍在退出")
+        with self.lock:
+            self.source_revision += 1
+            self.source_spec = {
+                "type": source_type,
+                "path": str(path) if path else None,
+                "name": display_name or (Path(path).name if path else "Live camera and microphone"),
+            }
+            self.owned_media_path = Path(path).resolve() if path and owned else None
+            self.records = {"pose": None, "face": None, "audio": None}
+            self.latest_frame, self.frame_sequence = None, 0
+            self.waveform, self.compressed_waveform = np.empty(0, dtype=np.float32), []
+            self.last_waveform_update = 0
+            self.waveform_end_time = None
+            for name, item in self.jpeg.items():
+                item.update(data=self.placeholder_jpeg[name], captured_at=-100, version=item["version"]+1)
+            self.camera_rate, self.pose_rate, self.face_rate = RateMeter(), RateMeter(), RateMeter()
+            self.fusion_analyzer.reset()
+            self.fusion = self.fusion_analyzer.analyze(None,None,None,0)
+            self.last_semantic_alert_signature = None
+            self.lighting_controller.reset_timebase()
+            self.lighting_controller.set_mode("automatic")
+            self.lighting = self.lighting_controller.snapshot()
+        self.start(resume, seconds, paused, stopped)
         self.add_event("source", f"source switched: {self.source_spec['name']}")
         return self._source_snapshot()
 
-    def control_source(self, action):
-        if self.media_source is None:
-            raise RuntimeError("playback controls require a media source")
-        if action == "play" and (self.media_source.stopped or self.media_source.finished):
-            action = "replay"
-        if action == "play":
-            self.media_source.play()
-        elif action == "pause":
-            self.media_source.pause()
-        elif action == "replay":
-            self.media_source.replay()
-            self.fusion_analyzer.reset()
-            self.last_semantic_alert_signature = None
-            with self.analysis_lock:
-                if self.pose_analyzer:
-                    self.pose_analyzer.reset()
-                if self.face_analyzer:
-                    self.face_analyzer.reset()
-            if self.audio_analyzer:
-                self.audio_analyzer.reset()
-            if self.audio_detector:
-                self.audio_detector.reset()
-            with self.lock:
-                self.records = {"pose": None, "face": None, "audio": None}
-                self.waveform, self.compressed_waveform = np.empty(0, dtype=np.float32), []
-            with self.head_roi_condition:
-                self.head_roi_cache.clear()
-        elif action == "stop":
-            self.media_source.stop()
-        else:
-            raise ValueError("unknown playback action")
-        return self._source_snapshot()
+    def control_source(self, action, seconds=None):
+        with self.transition:
+            media = self.media_source
+            if not media or media.kind != "video":
+                raise RuntimeError("需要视频输入")
+            if action == "play" and (media.stopped or media.finished):
+                action = "replay"
+            if action == "pause":
+                with self.lock:
+                    media.pause()
+                    self.lighting_controller.suspend()
+            elif action == "play":
+                media.play()
+            elif action in ("seek","replay","stop"):
+                if action == "seek" and (seconds is None or not 0 <= seconds <= media.duration_seconds):
+                    raise ValueError("无效的视频位置")
+                return self._select("video", media.path, self.owned_media_path is not None,
+                                    self.source_spec["name"], media,
+                                    seconds if action == "seek" else 0,
+                                    media.paused and action == "seek", action == "stop")
+            else:
+                raise ValueError("unknown playback action")
+            return self._source_snapshot()
 
-    def stop(self):
+    def stop(self, switching=False, preserve_media=False):
         with self.lock:
+            self.lighting_controller.set_mode("automatic")
             if not self.running and self.status == "stopped":
                 return
             self.status = "stopping"
         self.stop_event.set()
         with self.frame_condition:
             self.frame_condition.notify_all()
-        with self.head_roi_condition:
-            self.head_roi_condition.notify_all()
         deadline = time.perf_counter() + cfg.THREAD_JOIN_TIMEOUT_SECONDS
         for thread in self.threads:
             thread.join(max(0.0, deadline - time.perf_counter()))
@@ -978,6 +968,7 @@ class PerceptionSystem:
                 self.status = "stop_timeout"
             self.add_event("system_error", message)
             return False
+        had_audio = self.audio_detector is not None
         for resource, method in (
             (self.pose_detector, "close"),
             (self.face_detector, "close"),
@@ -985,6 +976,11 @@ class PerceptionSystem:
             (self.camera, "release"),
         ):
             if resource is not None:
+                if preserve_media and resource is self.media_source:
+                    continue
+                if switching and isinstance(resource, AudioDetector):
+                    resource.close(keep_models=True)
+                    continue
                 try:
                     getattr(resource, method)()
                 except Exception as error:
@@ -997,7 +993,16 @@ class PerceptionSystem:
         with self.lock:
             self.running = False
             self.status = "stopped"
-        if self.owned_media_path is not None:
+        if not switching:
+            self.lighting_controller.close()
+            if "audio" in self.models and not had_audio:
+                self.models["audio"]["yamnet_detector"].close()
+            gpu_loaded = "mae" in self.models or "body" in self.models
+            self.models.clear()
+            if gpu_loaded:
+                import torch
+                torch.cuda.empty_cache()
+        if not preserve_media and self.owned_media_path is not None:
             self.owned_media_path.unlink(missing_ok=True)
             self.owned_media_path = None
         self.add_event("system", "统一感知系统已停止")

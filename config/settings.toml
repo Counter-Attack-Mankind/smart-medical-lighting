@@ -1,0 +1,41 @@
+[pose]
+variant = "full"
+input_width = 960
+detection = 0.5
+tracking = 0.5
+confidence = 0.4
+hold = 0.20
+unavailable = 0.50
+forget = 1.0
+max_gap = 0.50
+switch_distance = 1.4
+switch_scale = 1.85
+scale_tau = 0.40
+min_scale_px = 30
+
+[action]
+weights = "models/stgcnpp/stgcnpp_ntu120_xsub_hrnet_joint.pth"
+window = 3.0
+hz = 5
+min_samples = 18
+min_coverage = 0.8
+score = 0.40
+margin = 0.12
+ema_tau = 0.30
+
+[motion]
+interval = 0.15
+smoothing = 0.24
+# 平移、上肢、下肢、躯干、头部
+weights = [0.2, 0.32, 0.28, 0.13, 0.07]
+full_speed = [1.8, 3.5, 2.8, 1.4, 1.5]
+noise = 0.055
+levels = [4, 12, 28, 50, 75]
+movement = [4, 18, 48]
+active = 10
+lying_angle = 65
+bend_angle = 38
+squat_knee = 100
+sit_knee = 138
+squat_height = 0.18
+squat_tilt = 22

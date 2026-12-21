@@ -2,6 +2,7 @@
 
 FUSION_HZ = 5.0
 BASE_WEIGHTS = {"pose": 0.35, "face": 0.25, "speech_content": 0.20, "speech_prosody": 0.20}
+MIN_MODALITIES = 2
 MIN_EFFECTIVE_WEIGHT = 0.20
 SMOOTHING_TIME_CONSTANT_SECONDS = 1.0
 TRAJECTORY_SECONDS = 30.0
@@ -67,3 +68,9 @@ STATE_CONFIRM_SECONDS = 3.0
 MIN_STATE_HOLD_SECONDS = 5.0
 HYSTERESIS = 0.05
 INSUFFICIENT_TIMEOUT_SECONDS = 3.0
+
+# MAFW 工程初值，待实验校准
+FACE_SCORES.update(anger=(-.8,.8), disgust=(-.65,.35), fear=(-.8,.85),
+                   happiness=(.8,.3), sadness=(-.7,-.4), surprise=(None,.7),
+                   contempt=(-.5,.1), anxiety=(-.55,.55), helplessness=(-.65,-.2),
+                   disappointment=(-.55,-.35))

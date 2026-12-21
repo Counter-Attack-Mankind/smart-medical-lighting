@@ -78,6 +78,8 @@ class PerceptionSystemTests(unittest.TestCase):
 
     def test_lighting_validation_history_deduplication_and_bound(self):
         system = PerceptionSystem()
+        self.assertEqual(system.lighting_snapshot()["mode"], "automatic")
+        system.set_lighting_mode("manual")
         state = system.set_manual_lux(420)
         self.assertEqual(state["current_lux"], 420)
         original_count = len(system.history)
