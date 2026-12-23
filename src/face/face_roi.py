@@ -8,6 +8,7 @@ import mediapipe as mp
 import numpy as np
 
 from config import live_config as cfg
+from .face_analyzer import FaceAnalyzer
 
 
 LEFT_EYE_INDICES = (33, 133, 159, 145)
@@ -43,7 +44,7 @@ class FaceRoiExtractor:
             min_face_presence_confidence=cfg.FACE_PRESENCE_CONFIDENCE,
             min_tracking_confidence=cfg.FACE_TRACKING_CONFIDENCE,
             output_face_blendshapes=False,
-            output_facial_transformation_matrixes=False,
+            output_facial_transformation_matrixes=True,
         )
         self.landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(options)
         self.align = bool(align)
@@ -139,9 +140,14 @@ class FaceRoiExtractor:
         self.previous = center, side, captured_at, angle, offset
         self.pending = None
         self.generation += int(switch)
-        # Nose offset in eye-local axes provides a roll-compensated head motion signal.
-        u, v = points[1]-eye
-        head = ((u*dx+v*dy)/(dx*dx+dy*dy), (v*dx-u*dy)/(dx*dx+dy*dy), *points[1])
+        matrices = getattr(result, "facial_transformation_matrixes", None)
+        head = None
+        if matrices is not None and len(matrices):
+            matrix = np.asarray(matrices[0])
+            if matrix.shape == (4,4) and np.isfinite(matrix).all():
+                angles = FaceAnalyzer.matrix_to_euler(matrix)
+                if angles:
+                    head = (angles["pitch"], angles["yaw"], *points[1])
         return FaceObservation(True, timestamp_ms, (x,y,x+n,y+n), rgb, self.align, angle, preview, head)
 
     def close(self):

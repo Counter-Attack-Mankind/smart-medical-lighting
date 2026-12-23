@@ -103,12 +103,17 @@
         byId("lighting-current").textContent = lighting.current_lux ?? "--";
         byId("lighting-reason").textContent = reasonText(lighting.reason);
         byId("light-profile").value = lighting.profile;
+        const demo = lighting.profile === "DEMO" && !manual;
+        const match = byId("lamp-combination");
+        match.hidden = !demo;
+        match.textContent = lighting.combination ? "已锁定 · "+lighting.combination : "等待表情与动作组合";
+        byId("lighting-reason").hidden = demo;
         byId("lighting-status").textContent = lighting.progress || "--";
         const physical = lighting.mode === "physical";
         const pair = p => p ? `${p[0]}% / ${p[1]}%` : "--";
         byId("lamp-progress").textContent = `亮度 / 相对色温 · 目标 ${pair(lighting.target_percent)} · ${physical ? "指令" : "仿真"} ${pair(lighting.current_percent)}`;
-        const actual = physical && lamp.connected;
-        const values = actual ? [d.power ? d.brightness_percent : 0,d.temperature_percent] : lighting.current_percent;
+        // Animate acknowledged steps. The separate readout always uses polled DPs.
+        const values = physical && (!lamp.connected || !d.power) ? null : lighting.current_percent;
         renderBulb((values?.[0] ?? 0)*6, values?.[1] ?? 35);
         byId("bulb-svg").style.opacity = physical && !lamp.connected ? ".35" : "1";
         setControlAvailability();
@@ -168,7 +173,7 @@
             setControlAvailability();
             try {
                 update((await postJSON("/api/lighting/profile", {profile:event.target.value})).lighting);
-                feedback("已切换配置，等待融合确认", false);
+                feedback("已切换灯光配置", false);
             } catch (error) {
                 update(backendState);
                 feedback(error.message, true);

@@ -78,6 +78,7 @@
                             </div>
                             <div class="reliability-row"><span>观测可靠性</span><span id="pose-reliability-text">--</span></div><div class="progress progress-sm"><div id="pose-reliability" class="progress-bar bg-blue" style="width:0%"></div></div>
                             <div class="reliability-row"><span>可见区域强度</span><span id="pose-activity-text">--</span></div><div class="progress progress-sm"><div id="pose-activity" class="progress-bar bg-orange" style="width:0%"></div></div>
+                            <div id="part-actions" class="small text-secondary"></div>
                             <div id="regions" class="small my-2"></div>
                             <details><summary>骨架与动作筛选</summary><pre id="pose-debug"></pre></details>
                         </div>
@@ -144,6 +145,7 @@
                                 <select id="light-profile" class="form-select form-select-sm w-auto" aria-label="灯光配置" disabled>
                                     <option value="STANDARD">标准配置</option><option value="DEMO">演示配置</option>
                                 </select>理论目标色温 <strong id="target-k"></strong> K</div>
+                            <div id="lamp-combination" class="small fw-bold mb-1" hidden></div>
                             <div id="lamp-progress" class="small"></div>
                             <div id="lamp-read" class="small mb-2"></div>
                             <fieldset id="manual-device" disabled>

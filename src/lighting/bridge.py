@@ -34,6 +34,8 @@ class Fade:
     def __init__(self, demo):
         self.interval = cfg.DEMO_INTERVAL if demo else cfg.COMMAND_INTERVAL
         self.deadband = cfg.DEMO_DEADBAND if demo else cfg.DEADBAND_PERCENT
+        self.step_limit = cfg.DEMO_STEP if demo else cfg.STEP_PERCENT
+        self.demo = demo
         self.goal = None
 
     def step(self, now, current, goal):
@@ -41,7 +43,10 @@ class Fade:
             self.start, self.origin, self.goal = now, current, goal
             distance = max(abs(a-b) for a,b in zip(goal,current))
             # Peak derivative of smoothstep is 1.5.
-            self.duration = max(cfg.FADE_MIN, 1.5*distance*self.interval/cfg.STEP_PERCENT)
+            planned = cfg.FADE_MIN
+            if self.demo:
+                planned = cfg.DEMO_FADE_MIN+(cfg.DEMO_FADE_MAX-cfg.DEMO_FADE_MIN)*distance/100
+            self.duration = max(planned, 1.5*distance*self.interval/self.step_limit)
         u = min(1., max(0., (now-self.start)/self.duration))
         s = u*u*(3-2*u)
         changes = {}
@@ -50,7 +55,7 @@ class Fade:
                 continue
             delta = round(a+(b-a)*s)-x
             if delta*(b-x) > 0:
-                changes[key] = x+max(-cfg.STEP_PERCENT,min(cfg.STEP_PERCENT,delta))
+                changes[key] = x+max(-self.step_limit,min(self.step_limit,delta))
         return changes
 
 

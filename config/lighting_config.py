@@ -27,10 +27,22 @@ COMMAND_INTERVAL = 1.5
 STEP_PERCENT = 5
 DEADBAND_PERCENT = 3
 
-# Brightness percent and nominal kelvin, for demonstration only.
-DEMO_TARGETS = dict(neutral=(50,4000), pleasant_active=(80,3500),
-                    low_negative=(95,5500), tense_active=(30,2800), calm_relaxed=(20,3000))
-DEMO_INTERVAL = 0.35
+# (stable expression, confirmed action) -> (brightness %, relative coolness %)
+DEMO_TARGETS = {
+    ("neutral", "静止"): (45,45),
+    ("happiness", "点头"): (100,15),
+    ("anxiety", "摇头"): (10,0),
+    ("surprise", "双手抱头"): (90,100),
+}
+DEMO_WINDOW = 2.0
+DEMO_EXPRESSION_HOLD = 0.7
+DEMO_NEUTRAL_HOLD = 3.0
+DEMO_ABSENCE = 2.5
+DEMO_MAX_GAP = 0.45
+DEMO_INTERVAL = 0.16
+DEMO_STEP = 4
+DEMO_FADE_MIN = 2.0
+DEMO_FADE_MAX = 6.0
 DEMO_DEADBAND = 2
 FADE_MIN = 4.0
 TARGET_TTL = 0.6

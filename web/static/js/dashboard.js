@@ -77,6 +77,9 @@
         byId("pose-behavior").textContent = analysis?.action
             ? `${analysis.action} · ${analysis.action_score == null ? analysis.action_source : fmt(100*analysis.action_score,0)+"%"} · ${fmt(analysis.duration)} s`
             : (analysis?.action_status || "--");
+        const parts = analysis?.actions || {};
+        byId("part-actions").textContent = [["head","头部"],["arms","上肢"],["torso","躯干"]]
+            .filter(([key]) => parts[key]).map(([key,title]) => title+" "+parts[key]).join(" · ");
         const scores = analysis?.intensity || {};
         byId("regions").textContent = [analysis?.view || "--", ...["头部","上肢","躯干","下肢"].map(k => k+" "+(staticImage ? "—" : scores[k] == null ? "不可见" : fmt(scores[k],0)+"%"))].join(" · ");
         if (byId("pose-debug").parentElement.open) byId("pose-debug").textContent = JSON.stringify(analysis,null,2);

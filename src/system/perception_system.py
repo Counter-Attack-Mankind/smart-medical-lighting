@@ -372,10 +372,12 @@ class PerceptionSystem:
                 self.stop_event.wait(interval)
                 continue
             with self.lock:
-                if now >= next_fusion:
-                    old_state = self.fusion.get("confirmed_state")
+                demo = self.lighting_controller.profile == "DEMO"
+                if demo or now >= next_fusion:
                     pose = self._module_snapshot("pose", now, cfg.POSE_RESULT_TTL_SECONDS)
                     face = self._module_snapshot("face", now, cfg.FACE_RESULT_TTL_SECONDS)
+                if now >= next_fusion:
+                    old_state = self.fusion.get("confirmed_state")
                     audio = self._module_snapshot("audio", now, cfg.AUDIO_RESULT_TTL_SECONDS)
                     temporal_active = self.source_spec["type"] != "image" and not bool(self.media_source and self.media_source.paused)
                     self.fusion = self.fusion_analyzer.analyze(pose, face, audio, now, temporal_active)
@@ -392,7 +394,7 @@ class PerceptionSystem:
                     state_changed, new_alerts = False, []
                 old_target = self.lighting.get("target_lux")
                 if self.source_spec["type"] != "image" and not (self.media_source and self.media_source.paused):
-                    self.lighting = self.lighting_controller.update(self.fusion, now)
+                    self.lighting = self.lighting_controller.update(self.fusion, now, face=face, pose=pose)
                 changed = old_target != self.lighting.get("target_lux")
                 lighting = copy.deepcopy(self.lighting)
             if changed:
@@ -530,7 +532,7 @@ class PerceptionSystem:
                     if module == "pose" and hasattr(detector, "head"):
                         with self.lock:
                             record = self.records["face"]
-                            detector.head = (record["captured_at"], record["analysis"].get("head")) if record else None
+                            detector.head = (record["captured_at"], record["analysis"].get("head"), record["analysis"].get("generation")) if record else None
                     analysis, visual = detector.process(frame, captured_at, self.source_spec["type"] == "image")
                 else:
                     # Compatibility for injected first-generation detectors.
@@ -852,7 +854,7 @@ class PerceptionSystem:
     def set_lighting_profile(self, profile):
         with self.lock:
             if profile != self.lighting_controller.profile:
-                self.lighting_controller.set_profile(profile)
+                self.lighting_controller.set_profile(profile, self.clock())
                 self.fusion_analyzer.profile = profile
                 self.fusion_analyzer.reset()
                 self.fusion = self.fusion_analyzer.analyze(None,None,None,self.clock())
@@ -864,7 +866,7 @@ class PerceptionSystem:
                 raise ValueError("当前输入不可启用实体自动控制")
             if self.status in ("starting", "stopping"):
                 raise ValueError("输入源切换中")
-            self.lighting_controller.set_mode(mode)
+            self.lighting_controller.set_mode(mode, self.clock())
             self.lighting = self.lighting_controller.snapshot()
             result = copy.deepcopy(self.lighting)
         self.add_event("lighting_mode", f"lighting mode: {mode}", result["target_lux"])
@@ -970,6 +972,7 @@ class PerceptionSystem:
     def stop(self, switching=False, preserve_media=False):
         with self.lock:
             self.lighting_controller.set_mode("automatic")
+            self.lighting_controller.reset_timebase()
             if not self.running and self.status == "stopped":
                 return
             self.status = "stopping"

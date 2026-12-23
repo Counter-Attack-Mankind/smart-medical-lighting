@@ -101,7 +101,9 @@ class BodyTests(unittest.TestCase):
                     wave = np.sin(9*t)
                     if name == "静止": x[0,1] += 1.5*wave
                     if name == "单手举起": x[15] = [420,80]
-                    if name == "双手举起": x[15:17,1] = 30
+                    if name == "双手举起":
+                        x[13:15] = [[415,115],[185,115]]
+                        x[15:17,1] = 30
                     if name == "挥手": x[15] = [470+70*wave,65]
                     if name == "拍手": x[15:17] = [[355+50*wave,250],[245-50*wave,250]]
                     if name == "双手抱头": x[15:17] = [[360,90],[240,90]]
@@ -117,7 +119,8 @@ class BodyTests(unittest.TestCase):
                         x[11,0] += 25
                         x[12,0] -= 25
                         x[0,1] += 25
-                    scores = upper.update(NS(x=x,t=t,confidence=self.v))
+                    head = (15*wave if name=="点头" else 0, 22*wave if name=="摇头" else 0, *x[0])
+                    scores = upper.update(NS(x=x,t=t,confidence=self.v),head)
                     if scores:
                         peak = max(peak,scores["可见区域"])
                         self.assertIsNone(scores["下肢"])
@@ -140,6 +143,44 @@ class BodyTests(unittest.TestCase):
         self.assertIsNone(scores["手腕"])
         self.assertFalse(upper.update(NS(x=x,t=2,confidence=v*0)))
         self.assertIsNone(upper.current)
+
+    def test_direction_and_regions(self):
+        for pitch,yaw,label in [(6,24,"摇头"),(18,4,"点头"),(18,18,None),(2,3,None)]:
+            upper = UpperBody(self.cfg)
+            x = self.x.copy()
+            x[15:17] = [[360,90],[240,90]]
+            seen = set()
+            for i in range(45):
+                wave = np.sin(9*i/15)
+                upper.update(NS(x=x,t=i/15,confidence=self.v),(pitch*wave,yaw*wave,*x[0]))
+                if "head" in upper.parts:
+                    seen.add(upper.parts["head"][0])
+            self.assertEqual(seen,{label} if label else set())
+            self.assertEqual(upper.parts["arms"][0],"双手抱头")
+
+    def test_down_turn_and_missing_angles(self):
+        for case in ("down","turn","missing"):
+            upper = UpperBody(self.cfg)
+            for i in range(45):
+                x = self.x.copy()
+                x[0,1] += 30*np.sin(.6*i)
+                head = {"down":(25,0,*x[0]), "turn":(4,30*np.sin(np.pi*i/44),*x[0]),
+                        "missing":None}[case]
+                upper.update(NS(x=x,t=i/15,confidence=self.v),head)
+                self.assertNotIn(upper.current,("点头","摇头"))
+            if case == "down":
+                self.assertEqual(upper.current,"持续低头")
+
+    def test_cover_vs_crown_vs_bent_raise(self):
+        for hands,label in [([[315,105],[285,105]],"双手捂脸"),
+                            ([[320,35],[280,35]],"双手抱头"),
+                            ([[480,155],[120,155]],None)]:
+            upper = UpperBody(self.cfg)
+            x = self.x.copy()
+            x[15:17] = hands
+            for i in range(23):
+                upper.update(NS(x=x,t=i/15,confidence=self.v))
+            self.assertEqual(upper.parts.get("arms",(None,))[0],label)
 
     def test_visibility(self):
         upper = UpperBody(self.cfg)
@@ -171,7 +212,9 @@ class LightTests(unittest.TestCase):
                                       dict(available=True,captured_at=t,analysis=dict(stable_expression="happiness")),None,t)
                 self.assertEqual(data["status"],"confirmed" if t==at else "pending")
             state = controller.update(data,at)
-            self.assertEqual(state["target_percent"][0],80 if at==2 else 50)
+            self.assertEqual(state["target_percent"][0],50)
+            if profile == "DEMO":
+                self.assertIsNone(state["combination"])
 
     def test_fade(self):
         f = Fade(True)
@@ -221,7 +264,7 @@ class LightTests(unittest.TestCase):
         def send(**changes):
             self.assertEqual(bridge.mode,"physical")
             for k,value in changes.items():
-                self.assertLessEqual(abs(dps[k+"_percent"]-value),5)
+                self.assertLessEqual(abs(dps[k+"_percent"]-value),lighting_config.DEMO_STEP)
                 dps[k+"_percent"] = value
             writes.append((now,dps["brightness_percent"],dps["temperature_percent"]))
         lamp.send_white.side_effect = send
@@ -238,7 +281,7 @@ class LightTests(unittest.TestCase):
         bridge = LampBridge()
         bridge.switch("physical")
         lamp = Mock()
-        dps = dict(power=True,brightness_percent=20,temperature_percent=10)
+        dps = dict(power=True,brightness_percent=20,temperature_percent=20)
         now = 0
         sent = []
         def tick(dt):
@@ -251,7 +294,7 @@ class LightTests(unittest.TestCase):
                 sent.append((now,changes))
                 raise TimeoutError()
             for key,value in changes.items():
-                self.assertLessEqual(abs(value-dps[key+"_percent"]),5)
+                self.assertLessEqual(abs(value-dps[key+"_percent"]),lighting_config.DEMO_STEP)
                 dps[key+"_percent"] = value
             sent.append((now,changes))
         lamp.send_white.side_effect = send
@@ -264,3 +307,67 @@ class LightTests(unittest.TestCase):
         self.assertEqual(len(sent[0][1]),2)
         self.assertTrue(all(len(c)==1 for _,c in sent[1:]))
         self.assertTrue(all(b[0]-a[0]>=lighting_config.DEMO_INTERVAL for a,b in zip(sent,sent[1:])))
+
+
+class CombinationTests(unittest.TestCase):
+    def setUp(self):
+        self.light = LightingController()
+        self.light.set_profile("DEMO")
+
+    def sample(self,t,expression=None,action=None):
+        face = dict(available=True,observation_available=True,captured_at=t,
+                    analysis=dict(predicted_at=t,stable_expression=expression))
+        pose = dict(available=True,observation_available=True,captured_at=t,
+                    analysis=dict(action=action,action_times={action:t} if action else {}))
+        return self.light.update(timestamp=t,face=face,pose=pose)
+
+    def test_both_orders_and_hold(self):
+        self.light.set_mode("physical")
+        self.sample(0,None,"点头")
+        for i in range(6,15):
+            state = self.sample(i/10,"happiness")
+        self.assertEqual(state["target_percent"],(100,15))
+        self.assertIsNotNone(self.light.bridge.target)
+        fade = self.light.fade
+        self.light.update(timestamp=1.6)
+        for i in range(17,95):
+            state = self.sample(i/10,"happiness" if i<40 else "sadness","点头" if i==30 else None)
+            self.assertIs(self.light.fade,fade)
+            self.assertEqual(state["target_percent"],(100,15))
+        self.assertEqual(self.light.current_lux,600)
+        for i in range(95,105):
+            self.sample(i/10,"anxiety")
+        state = self.sample(11,None,"摇头")
+        self.assertEqual(state["target_percent"],(10,0))
+        self.assertEqual(self.light.fade.origin,(100,15))
+        self.light.update(timestamp=14)
+        self.assertIsNone(self.light.bridge.target)
+        self.assertIsNone(self.light.events.match)
+
+    def test_neutral_continuous_and_reset(self):
+        for i in range(10):
+            self.sample(i/10,"surprise","双手抱头")
+        for i in range(10,36):
+            state = self.sample(i/10,"neutral","静止")
+        self.assertEqual(state["target_percent"],(90,100))
+        self.sample(3.6,None,None)
+        for i in range(37,67):
+            state = self.sample(i/10,"neutral","静止")
+            self.assertEqual(state["target_percent"],(90,100))
+        self.assertEqual(self.sample(6.8,"neutral","静止")["target_percent"],(45,45))
+        self.light.set_mode("manual")
+        self.assertIsNone(self.light.events.match)
+        self.light.set_mode("automatic")
+        self.assertIsNone(self.sample(7,"surprise","双手抱头")["combination"])
+
+    def test_expired_and_unstable(self):
+        self.sample(0,None,"点头")
+        for i in range(1,26):
+            state = self.sample(i/10,"happiness" if i>15 else None)
+            self.assertIsNone(state["combination"])
+        for i in range(26,32):
+            self.assertIsNone(self.sample(i/10,"anxiety","摇头")["combination"])
+        self.light.set_profile("STANDARD")
+        self.light.set_profile("DEMO")
+        for i in range(33,45):
+            self.assertIsNone(self.sample(i/10,"anxiety")["combination"])

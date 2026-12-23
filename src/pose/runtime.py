@@ -24,6 +24,7 @@ class BodyStream:
         self.rec = Recognition(models["body"], cfg, [row[1] for row in rows])
         self.upper = UpperBody(cfg)
         self.head = None
+        self.generation = None
         self.pose = Pose(cfg["pose"])
 
     def process(self, frame, t, static):
@@ -52,6 +53,12 @@ class BodyStream:
             self.upper = upper = UpperBody(rec.cfg)
         hint = self.head
         head = hint[1] if hint and abs(t-hint[0]) <= upper.c["sync"] else None
+        if head is not None and len(hint) > 2:
+            if self.generation != hint[2]:
+                upper.angles.clear()
+                upper.pending.pop("head",None)
+                upper.parts.pop("head",None)
+                self.generation = hint[2]
         scores = upper.update(motion.frames[-1], head)
         mode = upper.proposed if static else upper.mode
         data.update(view=VIEWS[mode], visibility=mode, rule_candidate=upper.candidate,
@@ -85,6 +92,24 @@ class BodyStream:
             else:
                 data["reliability"]["reliable"] = False
                 data["posture"] = None
+        if not static and mode == upper.proposed == "FULL_BODY":
+            # A model-only head prediction cannot resolve pitch/yaw ambiguity.
+            model_rule = rec.targets[rec.current][0] if rec.current is not None else None
+            if model_rule in ("nod","shake","head","raised"):
+                data.update(action=None, action_status="无明确动作", action_source=None,
+                            duration=None, action_score=None, rejection="等待分区动作确认")
+            if upper.current and not data["action"] and (upper.current != "静止" or motion.level == "静止"):
+                data.update(action=upper.current,action_status=upper.current,action_source="分区规则",
+                            duration=t-upper.since,action_score=None,rejection=None)
+        data["actions"] = {k:v[0] for k,v in upper.parts.items() if k != "body"}
+        data["action_times"] = {
+            name: since if name in ("点头","摇头") else last
+            for name,since,last in upper.parts.values()
+            if name != "静止" or data["action"] == "静止"
+        }
+        if upper.angles:
+            pitch,yaw = upper.angles[-1][1]
+            data["head_angles"] = dict(pitch=pitch,yaw=yaw)
         h, w = frame.shape[:2]
         view = cv2.resize(frame, (960, round(h*960/w)))
         xy = (points[:, :2]*view.shape[1::-1]).astype(int)
