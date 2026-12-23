@@ -1,7 +1,7 @@
 """Rate-limited virtual lighting controller with manual priority."""
 
 import time
-from src.lighting.bridge import LampBridge
+from src.lighting.bridge import LampBridge, Fade, percentages
 from config import fusion_config, lighting_config as cfg
 
 
@@ -11,6 +11,17 @@ class LightingController:
         self.reason, self.status, self.last_update, self.last_request_signature = "automatic fusion control", "holding", None, None
         self.kelvin = 4000
         self.bridge = LampBridge()
+        self.profile = "STANDARD"
+        self.fade = None
+        self.current_temp = percentages(self.current_lux,self.kelvin)[1]
+        self.safe = False
+
+    def set_profile(self, profile):
+        if profile not in ("STANDARD","DEMO"):
+            raise ValueError("invalid profile")
+        if profile != self.profile:
+            self.suspend()
+            self.profile = profile
 
     def start(self):
         self.bridge.start()
@@ -19,18 +30,24 @@ class LightingController:
         self.bridge.close()
 
     def suspend(self):
-        self.bridge.target = None
+        self.bridge.publish(None)
+        self.fade = None
+        self.safe = False
+        if self.mode != "manual":
+            self.status = "holding"
 
     def reset_timebase(self):
         self.last_update = self.last_request_signature = None
         self.target_lux = self.current_lux
         self.kelvin = 4000
+        self.current_temp = percentages(self.current_lux,self.kelvin)[1]
 
     def set_mode(self, mode):
         if mode not in ("manual", "automatic", "physical"):
             raise ValueError("invalid mode")
+        self.suspend()
         self.bridge.switch(mode)
-        self.mode, self.reason, self.status = mode, ("automatic fusion control" if mode != "manual" else "manual control"), "confirmed"
+        self.mode, self.reason, self.status = mode, ("automatic fusion control" if mode != "manual" else "manual control"), ("confirmed" if mode == "manual" else "holding")
 
     def set_manual_lux(self, value):
         value = float(value)
@@ -57,6 +74,8 @@ class LightingController:
         if semantic.get("rest_intent"):
             return cfg.REST_INTENT_LUX, "explicit rest intent"
         state = (fusion or {}).get("confirmed_state")
+        if self.profile == "DEMO" and state in cfg.DEMO_TARGETS:
+            return cfg.DEMO_TARGETS[state][0]*cfg.MAX_LUX/100, f"confirmed state: {state}"
         if state in cfg.STATE_TARGET_LUX:
             return cfg.STATE_TARGET_LUX[state], f"confirmed state: {state}"
         return None, "insufficient information; holding illuminance"
@@ -68,8 +87,9 @@ class LightingController:
             target, self.reason = self._automatic_target(fusion)
             state = (fusion or {}).get("confirmed_state")
             if state in cfg.STATE_K and (fusion or {}).get("status") == "confirmed":
-                self.kelvin = cfg.STATE_K[state]
-            if (fusion or {}).get("status") == "insufficient" and not fusion.get("semantic", {}).get("lighting_request"):
+                self.kelvin = cfg.DEMO_TARGETS[state][1] if self.profile == "DEMO" else cfg.STATE_K[state]
+            semantic = (fusion or {}).get("semantic") or {}
+            if (fusion or {}).get("status") == "insufficient" and not (semantic.get("lighting_request") or semantic.get("rest_intent")):
                 target = None
                 self.target_lux = self.current_lux
                 self.reason = "insufficient information; holding illuminance"
@@ -79,14 +99,57 @@ class LightingController:
         difference = self.target_lux - self.current_lux
         rate = cfg.RISE_RATE_LUX_PER_SECOND if difference >= 0 else cfg.FALL_RATE_LUX_PER_SECOND
         step = min(abs(difference), rate * min(dt, 0.5))
-        self.current_lux += step if difference >= 0 else -step
+        demo = self.profile == "DEMO"
+        goal = percentages(self.target_lux,self.kelvin)
+        if demo and self.mode != "manual" and self.status == "confirmed":
+            self.fade = self.fade or Fade(True)
+            current = (round(100*self.current_lux/cfg.MAX_LUX),self.current_temp)
+            values = self.fade.step(timestamp,current,goal)
+            self.current_lux = values.get("brightness",current[0])*cfg.MAX_LUX/100
+            self.current_temp = values.get("temperature",current[1])
+        else:
+            self.fade = None
+            self.current_lux += step if difference >= 0 else -step
+            if not demo:
+                self.current_temp += max(-2,min(2,goal[1]-self.current_temp))
         contributors = {name for row in (fusion or {}).get("effective_weights", {}).values()
                         for name, weight in row.items() if weight}
         safe = (self.mode == "physical" and len(contributors) >= fusion_config.MIN_MODALITIES
                 and fusion.get("status") == "confirmed"
                 and fusion.get("confirmed_state") in cfg.STATE_K)
-        self.bridge.target = (time.monotonic(), self.current_lux, self.kelvin) if safe else None
+        self.safe = safe
+        self.bridge.publish((time.monotonic(), self.target_lux, self.kelvin, demo) if safe else None)
         return self.snapshot()
 
     def snapshot(self):
-        return {"mode": self.mode, "current_lux": round(self.current_lux, 2), "target_lux": round(self.target_lux, 2), "reason": self.reason, "status": self.status, "target_k": self.kelvin, "device": self.bridge.status, "is_simulated": self.mode != "physical"}
+        target = percentages(self.target_lux,self.kelvin)
+        current = round(100*self.current_lux/cfg.MAX_LUX), self.current_temp
+        device = self.bridge.status
+        physical = self.mode == "physical"
+        if physical:
+            current = self.bridge.commanded if device["connected"] else None
+        if self.mode == "manual":
+            progress = "手动控制"
+        elif physical and not device["connected"]:
+            progress = "设备离线"
+        elif (physical and not self.safe) or self.status == "holding":
+            progress = "等待确认"
+        elif current is None:
+            progress = "等待读取"
+        else:
+            band = cfg.DEMO_DEADBAND if self.profile == "DEMO" else cfg.DEADBAND_PERCENT
+            labels = [("渐亮","渐暗"),("变冷","变暖")]
+            actions = [pair[int(a>b)] for a,b,pair in zip(current,target,labels) if abs(a-b)>=band]
+            progress = " · ".join(actions) or "已到达目标"
+            if physical:
+                d = device["dps"]
+                if d.get("power") != bool(target[0]):
+                    progress = "等待电源回读"
+                elif not target[0]:
+                    progress = "已关灯"
+                elif not actions and (d.get("brightness_percent"),d.get("temperature_percent")) != current:
+                    progress = "等待回读"
+        return dict(mode=self.mode, profile=self.profile, current_lux=round(self.current_lux,2),
+                    target_lux=round(self.target_lux,2), target_percent=target, current_percent=current,
+                    reason=self.reason, status=self.status, progress=progress, target_k=self.kelvin,
+                    device=device, is_simulated=not physical)

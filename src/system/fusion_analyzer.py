@@ -8,6 +8,7 @@ from config import fusion_config as cfg
 
 class FusionAnalyzer:
     def __init__(self):
+        self.profile = "STANDARD"
         self.smoothed = {"valence": None, "arousal": None}
         self.last_evidence_time = None
         self.last_signature = None
@@ -19,7 +20,9 @@ class FusionAnalyzer:
         self.insufficient_since = None
 
     def reset(self):
+        profile = self.profile
         self.__init__()
+        self.profile = profile
 
     @staticmethod
     def _clamp(value):
@@ -27,7 +30,7 @@ class FusionAnalyzer:
 
     @staticmethod
     def _reliability(module):
-        if not module or not module.get("available"):
+        if not module or not module.get("available") or module.get("observation_available") is False:
             return 0.0
         analysis = module.get("analysis") or {}
         reliability = analysis.get("reliability")
@@ -50,12 +53,15 @@ class FusionAnalyzer:
         analysis = (module or {}).get("analysis") or {}
         if "intensity" in analysis:
             score = analysis.get("activity_score")
-            return None, None if score is None else min(1., 1.6*score-.5)
+            return None, None if score is None else max(cfg.STILL_AROUSAL_FLOOR, min(1., 1.6*score-.5))
         return None, cfg.POSE_AROUSAL.get(((module or {}).get("analysis") or {}).get("motion_state"))
 
     @staticmethod
     def _face(module):
         analysis = (module or {}).get("analysis") or {}
+        reliability = analysis.get("reliability")
+        if analysis.get("face_detected") is False or (isinstance(reliability, dict) and reliability.get("reliable") is False):
+            return None, None
         expression = analysis.get("stable_expression")
         if expression not in cfg.FACE_SCORES:
             expression = analysis.get("raw_expression")
@@ -188,7 +194,7 @@ class FusionAnalyzer:
         if candidate != self.candidate_state:
             self.candidate_state, self.candidate_since = candidate, timestamp
         held = timestamp - self.confirmed_since if self.confirmed_since is not None else math.inf
-        ready = timestamp - self.candidate_since >= cfg.STATE_CONFIRM_SECONDS
+        ready = timestamp - self.candidate_since >= (cfg.DEMO_CONFIRM_SECONDS if self.profile == "DEMO" else cfg.STATE_CONFIRM_SECONDS)
         if candidate != self.confirmed_state and ready and held >= cfg.MIN_STATE_HOLD_SECONDS:
             self.confirmed_state, self.confirmed_since = candidate, timestamp
         return self.confirmed_state, "confirmed" if self.confirmed_state == candidate else "pending"
@@ -208,7 +214,8 @@ class FusionAnalyzer:
             else:
                 effective[dimension] = {name: None for name in cfg.BASE_WEIGHTS}
                 fused[dimension] = None
-        signature = tuple((m or {}).get("captured_at") for m in (pose, face, audio))
+        signature = tuple((m.get("analysis") or {}).get("predicted_at", m.get("captured_at"))
+                          if m and self._reliability(m) else None for m in (pose, face, audio))
         new_evidence = signature != self.last_signature and any(item is not None for item in signature)
         if new_evidence:
             dt = None if self.last_evidence_time is None else max(0.0, timestamp - self.last_evidence_time)

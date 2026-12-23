@@ -19,6 +19,10 @@ from src.system.media_source import MediaFileSource
 BASE_DIR = Path(__file__).resolve().parent
 
 
+class ProfileRequest(BaseModel):
+    profile: Literal["STANDARD", "DEMO"]
+
+
 class LightingModeRequest(BaseModel):
     mode: Literal["manual", "automatic", "physical"]
 
@@ -50,6 +54,11 @@ def create_app(perception_system=None, manage_lifespan=True):
     @asynccontextmanager
     async def lifespan(_app):
         if manage_lifespan:
+            # Limit CPU work pools once, before the parallel vision workers start.
+            import cv2
+            import torch
+            cv2.setNumThreads(cfg.VISION_CPU_THREADS)
+            torch.set_num_threads(cfg.VISION_CPU_THREADS)
             await asyncio.to_thread(system.start)
         try:
             yield
@@ -79,12 +88,18 @@ def create_app(perception_system=None, manage_lifespan=True):
 
     async def mjpeg_stream(module):
         interval = 1.0 / cfg.MJPEG_TARGET_HZ
+        previous = None
         while True:
             jpeg, _version = system.get_jpeg(module)
+            if jpeg is previous:
+                await asyncio.sleep(interval)
+                continue
+            previous = jpeg
             yield (
                 b"--frame\r\n"
                 b"Content-Type: image/jpeg\r\n"
-                b"Cache-Control: no-cache\r\n\r\n"
+                b"Cache-Control: no-cache\r\n"
+                + f"Content-Length: {len(jpeg)}\r\n\r\n".encode()
                 + jpeg
                 + b"\r\n"
             )
@@ -115,6 +130,10 @@ def create_app(perception_system=None, manage_lifespan=True):
                 await asyncio.sleep(1.0 / cfg.WEBSOCKET_TARGET_HZ)
         except (WebSocketDisconnect, RuntimeError):
             pass
+
+    @application.post("/api/lighting/profile")
+    async def set_profile(request: ProfileRequest):
+        return {"lighting": system.set_lighting_profile(request.profile)}
 
     @application.post("/api/lighting/mode")
     async def set_lighting_mode(request: LightingModeRequest):

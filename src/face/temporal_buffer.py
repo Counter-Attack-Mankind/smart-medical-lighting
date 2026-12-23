@@ -37,6 +37,8 @@ class TemporalFaceBuffer:
     def add(self, roi_rgb, captured_at):
         """Sample at most one real frame for each monotonic sampling deadline."""
         captured_at = float(captured_at)
+        if self.entries and not 0 < captured_at-self.entries[-1][0] <= cfg.MAX_FACE_GAP:
+            self.clear()
         if self.next_sample_at is None:
             self.next_sample_at = captured_at
         if captured_at + 1e-9 < self.next_sample_at:

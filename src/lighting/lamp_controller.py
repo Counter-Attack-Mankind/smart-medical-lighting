@@ -152,6 +152,33 @@ class LampController:
                     f"电源控制失败：{self._safe_error(exc)}"
                 ) from exc
 
+    def send_white(self, brightness=None, temperature=None):
+        """Write once. Only get_status() publishes measured DP values."""
+        payload = {}
+        if brightness is not None:
+            if not BRIGHTNESS_PERCENT_MIN <= brightness <= BRIGHTNESS_PERCENT_MAX:
+                raise ValueError("invalid brightness")
+            payload[DP_BRIGHTNESS] = brightness * BRIGHTNESS_DP_PER_PERCENT
+        if temperature is not None:
+            if not TEMPERATURE_PERCENT_MIN <= temperature <= TEMPERATURE_PERCENT_MAX:
+                raise ValueError("invalid temperature")
+            payload[DP_TEMPERATURE] = temperature * TEMPERATURE_DP_PER_PERCENT
+        with self._lock:
+            # Avoid writing white mode on every step. A single-DP device
+            # must not receive a second setting inside the fallback command.
+            if self._parse_dps(self._last_successful_status)["mode"] != WHITE_MODE:
+                payload[DP_MODE] = WHITE_MODE
+            retry = getattr(self._lamp, "set_sendRetryLimit", None)
+            original = getattr(self._lamp, "sendRetryLimit", None)
+            if retry:
+                retry(0)
+            try:
+                response = self._lamp.set_multiple_values(payload)
+                self._check_tinytuya_response(response, "渐变控制")
+            finally:
+                if retry:
+                    retry(original)
+
     def set_brightness(self, percentage: int) -> dict[str, Any]:
         if not BRIGHTNESS_PERCENT_MIN <= percentage <= BRIGHTNESS_PERCENT_MAX:
             raise ValueError("亮度百分比必须在 1–100 之间")

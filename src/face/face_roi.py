@@ -22,6 +22,8 @@ class FaceObservation:
     roi_rgb: np.ndarray | None = None
     aligned: bool = False
     alignment_degrees: float = 0.0
+    preview: np.ndarray | None = None
+    head: tuple | None = None
 
 
 class FaceRoiExtractor:
@@ -50,6 +52,7 @@ class FaceRoiExtractor:
         self.last_timestamp_ms = -1
         self.previous = None
         self.generation = 0
+        self.pending = None
 
     def detect(self, frame_bgr, captured_at):
         timestamp_ms = max(
@@ -76,94 +79,70 @@ class FaceRoiExtractor:
         maximum = points.max(axis=0)
         center = (minimum + maximum) * 0.5
         side = max(float(maximum[0] - minimum[0]), float(maximum[1] - minimum[1]))
-        side = max(2.0, side * self.expansion)
+        invalid = FaceObservation(False, timestamp_ms)
+        visible = ((points >= 0) & (points < [width, height])).all(1)
+        if side < cfg.MIN_FACE_SIDE or visible.mean() < cfg.MIN_VISIBLE or not visible[1]:
+            return invalid
+        side = min(side*self.expansion, width, height)
+        eyes = np.array([points[list(ids)].mean(0) for ids in (LEFT_EYE_INDICES, RIGHT_EYE_INDICES)])
+        eyes = eyes[eyes[:, 0].argsort()]
+        dx, dy = eyes[1]-eyes[0]
+        angle = math.degrees(math.atan2(dy, dx)) if self.align else 0.
+        if dx < cfg.MIN_EYE_SPAN*side or abs(angle) > cfg.MAX_ROLL:
+            return invalid
+        eye = eyes.mean(0)
+        offset = (eye-center)/side
+        switch = False
         if self.previous is not None:
-            old, size, last = self.previous
-            if (captured_at-last > cfg.MAX_FACE_GAP or np.linalg.norm(center-old) > size*.55
-                    or max(size/side, side/size) > 1.65):
-                self.generation += 1
+            old, size, last, roll, ref = self.previous
+            dt = captured_at-last
+            shift = np.linalg.norm(center-old)/size
+            extent = np.maximum(0, np.minimum(np.minimum(size, side), (size+side)/2-abs(center-old)))
+            inter = float(extent.prod())
+            iou = inter/(size**2+side**2-inter)
+            if not 0 < dt <= cfg.MAX_FACE_GAP:
+                switch = True
+            elif (iou < cfg.MIN_IOU or shift > cfg.MAX_SHIFT or max(size/side, side/size) > cfg.SWITCH_SCALE
+                  or np.linalg.norm(offset-ref) > cfg.MAX_EYE_SHIFT or abs(angle-roll) > cfg.MAX_ROLL_CHANGE):
+                pending = self.pending
+                self.pending = center, side, angle, captured_at
+                if (pending is None or captured_at-pending[3] > cfg.SHORT_LOST
+                        or np.linalg.norm(center-pending[0]) > cfg.RELOCK_TOLERANCE*side
+                        or abs(side-pending[1]) > cfg.RELOCK_TOLERANCE*side or abs(angle-pending[2]) > cfg.RELOCK_ROLL):
+                    return invalid
+                switch = True
             else:
-                center = old + cfg.ROI_GAIN*(center-old)
-                side = size + cfg.ROI_GAIN*(side-size)
-        self.previous = center, side, captured_at
-        x1 = int(math.floor(center[0] - side * 0.5))
-        y1 = int(math.floor(center[1] - side * 0.5))
-        size = max(2, int(math.ceil(side)))
-        x2, y2 = x1 + size, y1 + size
-
-        square = self._crop_with_padding(frame_rgb, x1, y1, x2, y2)
-        if square is None:
-            return FaceObservation(valid=False, timestamp_ms=timestamp_ms)
-
-        angle = 0.0
-        aligned = False
-        if self.align:
-            left_eye = points[list(LEFT_EYE_INDICES)].mean(axis=0)
-            right_eye = points[list(RIGHT_EYE_INDICES)].mean(axis=0)
-            if left_eye[0] > right_eye[0]:
-                left_eye, right_eye = right_eye, left_eye
-            delta = right_eye - left_eye
-            if float(np.linalg.norm(delta)) > 2.0:
-                angle = math.degrees(math.atan2(float(delta[1]), float(delta[0])))
-                eye_center = (
-                    float((left_eye[0] + right_eye[0]) * 0.5 - x1),
-                    float((left_eye[1] + right_eye[1]) * 0.5 - y1),
-                )
-                matrix = cv2.getRotationMatrix2D(eye_center, angle, 1.0)
-                square = cv2.warpAffine(
-                    square,
-                    matrix,
-                    (square.shape[1], square.shape[0]),
-                    flags=cv2.INTER_LINEAR,
-                    borderMode=cv2.BORDER_REFLECT_101,
-                )
-                aligned = True
-
-        interpolation = (
-            cv2.INTER_AREA
-            if square.shape[0] >= self.output_size
-            else cv2.INTER_CUBIC
-        )
-        roi_rgb = cv2.resize(
-            square,
-            (self.output_size, self.output_size),
-            interpolation=interpolation,
-        )
-        display_bbox = (
-            max(0, x1),
-            max(0, y1),
-            min(width - 1, x2),
-            min(height - 1, y2),
-        )
-        return FaceObservation(
-            valid=True,
-            timestamp_ms=timestamp_ms,
-            bbox=display_bbox,
-            roi_rgb=np.ascontiguousarray(roi_rgb),
-            aligned=aligned,
-            alignment_degrees=float(angle),
-        )
-
-    @staticmethod
-    def _crop_with_padding(image, x1, y1, x2, y2):
-        height, width = image.shape[:2]
-        source_x1, source_y1 = max(0, x1), max(0, y1)
-        source_x2, source_y2 = min(width, x2), min(height, y2)
-        if source_x2 <= source_x1 or source_y2 <= source_y1:
-            return None
-        crop = image[source_y1:source_y2, source_x1:source_x2]
-        pad_left = source_x1 - x1
-        pad_top = source_y1 - y1
-        pad_right = x2 - source_x2
-        pad_bottom = y2 - source_y2
-        return cv2.copyMakeBorder(
-            crop,
-            pad_top,
-            pad_bottom,
-            pad_left,
-            pad_right,
-            cv2.BORDER_REFLECT_101,
-        )
+                gain = min(1., max(cfg.ROI_GAIN, 3*shift, 2*abs(side/size-1)))
+                center = old + gain*(center-old)
+                side = size + gain*(side-size)
+                angle = roll + cfg.ANGLE_GAIN*(angle-roll)
+        n = min(round(side), width, height)
+        x, y = np.clip(np.rint(center-n/2), 0, [width-n, height-n]).astype(int)
+        # Positive OpenCV roll removes a downward slope in image coordinates.
+        scale = self.output_size/n
+        pivot = (float(x+n/2), float(y+n/2))
+        matrix = cv2.getRotationMatrix2D(pivot, angle, scale)
+        matrix[:, 2] += self.output_size/2-np.array(pivot)
+        def rectangle(w, h):
+            return np.float32([[0,0], [w,0], [w,h], [0,h]])
+        footprint = cv2.transform(rectangle(self.output_size,self.output_size)[None],
+                                  cv2.invertAffineTransform(matrix))[0]
+        area, _ = cv2.intersectConvexConvex(footprint, rectangle(width,height))
+        if area < n*n*(1-cfg.MAX_PADDING):
+            return invalid
+        projected = cv2.transform(points[None], matrix)[0]
+        inside = ((projected >= 0) & (projected < self.output_size)).all(1)
+        if inside.mean() < cfg.MIN_VISIBLE:
+            return invalid
+        rgb = cv2.warpAffine(frame_rgb, matrix, (self.output_size,)*2, borderMode=cv2.BORDER_REPLICATE)
+        preview = cv2.resize(frame_bgr[y:y+n, x:x+n], (min(n,cfg.DISPLAY_SIZE),)*2, interpolation=cv2.INTER_AREA)
+        self.previous = center, side, captured_at, angle, offset
+        self.pending = None
+        self.generation += int(switch)
+        # Nose offset in eye-local axes provides a roll-compensated head motion signal.
+        u, v = points[1]-eye
+        head = ((u*dx+v*dy)/(dx*dx+dy*dy), (v*dx-u*dy)/(dx*dx+dy*dy), *points[1])
+        return FaceObservation(True, timestamp_ms, (x,y,x+n,y+n), rgb, self.align, angle, preview, head)
 
     def close(self):
         self.landmarker.close()

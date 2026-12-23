@@ -75,10 +75,10 @@
         byId("pose-posture").textContent = personAbsent ? "未检测到人体" : translated(analysis?.posture);
         byId("pose-motion").textContent = staticImage ? "不适用" : (personAbsent ? "--" : translated(analysis?.motion_state));
         byId("pose-behavior").textContent = analysis?.action
-            ? `${analysis.action} · ${fmt(100*analysis.action_score,0)}% · ${fmt(analysis.duration)} s`
+            ? `${analysis.action} · ${analysis.action_score == null ? analysis.action_source : fmt(100*analysis.action_score,0)+"%"} · ${fmt(analysis.duration)} s`
             : (analysis?.action_status || "--");
         const scores = analysis?.intensity || {};
-        byId("regions").textContent = [analysis?.view || "--", ...["上肢","下肢","躯干","全身"].map(k => k+" "+fmt(scores[k]))].join(" · ");
+        byId("regions").textContent = [analysis?.view || "--", ...["头部","上肢","躯干","下肢"].map(k => k+" "+(staticImage ? "—" : scores[k] == null ? "不可见" : fmt(scores[k],0)+"%"))].join(" · ");
         if (byId("pose-debug").parentElement.open) byId("pose-debug").textContent = JSON.stringify(analysis,null,2);
         byId("pose-performance").textContent = staticImage && module.inference_ms !== null && module.inference_ms !== undefined
             ? `${fmt(module.inference_ms)} ms（单次）`
@@ -98,8 +98,8 @@
         const analysis = module.available ? module.analysis : null;
         const faceAbsent = module.available && module.target_detected === false;
         byId("face-expression-label").textContent = staticImage ? "静态测试（重复单帧）" : "动态表情";
-        byId("face-expression").textContent = faceAbsent ? "未检测到人脸" : analysis?.label || "--";
-        byId("face-activity").textContent = analysis?.top3 ? fmt(analysis.top3[0][1]*100)+"%" : "--";
+        byId("face-expression").textContent = faceAbsent ? (["SHORT_LOST","REACQUIRING"].includes(analysis?.tracking) ? "重新定位中" : "未检测到人脸") : analysis?.label || "--";
+        byId("face-activity").textContent = analysis?.stable_expression ? fmt(analysis.expression_scores[analysis.stable_expression]*100)+"%" : "--";
         byId("face-head").textContent = staticImage ? "单帧" : (analysis?.samples ?? 0)+"/16";
         byId("face-performance").textContent = staticImage && module.inference_ms !== null && module.inference_ms !== undefined
             ? `${fmt(module.inference_ms)} ms（单次）`

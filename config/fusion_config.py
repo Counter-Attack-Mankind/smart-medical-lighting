@@ -74,3 +74,7 @@ FACE_SCORES.update(anger=(-.8,.8), disgust=(-.65,.35), fear=(-.8,.85),
                    happiness=(.8,.3), sadness=(-.7,-.4), surprise=(None,.7),
                    contempt=(-.5,.1), anxiety=(-.55,.55), helplessness=(-.65,-.2),
                    disappointment=(-.55,-.35))
+
+DEMO_CONFIRM_SECONDS = 2.0
+# Stillness alone is weak evidence of low arousal.
+STILL_AROUSAL_FLOOR = -0.15

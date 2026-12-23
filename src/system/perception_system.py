@@ -16,6 +16,7 @@ from config import audio_config as audio_cfg
 from config import fusion_config as fusion_cfg
 from config import face_config as face_cfg
 from config import lighting_config as lighting_cfg
+from config import live_config as live_cfg
 from config import pose_config as pose_cfg
 from config import system_config as cfg
 from src.acquisition.camera import Camera
@@ -526,6 +527,10 @@ class PerceptionSystem:
                 last_sequence = sequence
                 inference_start = time.perf_counter()
                 if analyzer is None:
+                    if module == "pose" and hasattr(detector, "head"):
+                        with self.lock:
+                            record = self.records["face"]
+                            detector.head = (record["captured_at"], record["analysis"].get("head")) if record else None
                     analysis, visual = detector.process(frame, captured_at, self.source_spec["type"] == "image")
                 else:
                     # Compatibility for injected first-generation detectors.
@@ -695,6 +700,11 @@ class PerceptionSystem:
             observation_age = result_age = 0.0
             result_fresh = fresh = True
         analysis = record["analysis"]
+        if module == "face" and self.source_spec["type"] != "image" and analysis:
+            predicted_at = analysis.get("predicted_at")
+            if predicted_at is not None and now-predicted_at > live_cfg.PREDICTION_TTL:
+                analysis = dict(analysis, reliability=dict(reliable=False, score=None),
+                                stable_expression=None, label=None, top3=[])
         data_available = not (
             module == "audio"
             and isinstance(analysis, dict)
@@ -838,6 +848,15 @@ class PerceptionSystem:
             if self.source_spec["type"] != "image" and now - item["captured_at"] > cfg.VIDEO_FRAME_TTL_SECONDS:
                 return self.placeholder_jpeg[module], item["version"]
             return item["data"], item["version"]
+
+    def set_lighting_profile(self, profile):
+        with self.lock:
+            if profile != self.lighting_controller.profile:
+                self.lighting_controller.set_profile(profile)
+                self.fusion_analyzer.profile = profile
+                self.fusion_analyzer.reset()
+                self.fusion = self.fusion_analyzer.analyze(None,None,None,self.clock())
+            return self.lighting_controller.snapshot()
 
     def set_lighting_mode(self, mode):
         with self.lock:
@@ -994,6 +1013,14 @@ class PerceptionSystem:
             self.running = False
             self.status = "stopped"
         if not switching:
+            with self.lock:
+                self.records = dict.fromkeys(self.records)
+                self.latest_frame = None
+                for name, item in self.jpeg.items():
+                    item.update(data=self.placeholder_jpeg[name], captured_at=-100, version=item["version"]+1)
+                self.fusion_analyzer.reset()
+                self.fusion = self.fusion_analyzer.analyze(None,None,None,self.clock())
+                self.lighting_controller.reset_timebase()
             self.lighting_controller.close()
             if "audio" in self.models and not had_audio:
                 self.models["audio"]["yamnet_detector"].close()

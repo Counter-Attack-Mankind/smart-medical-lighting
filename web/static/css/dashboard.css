@@ -70,7 +70,7 @@ body {
 .lighting-card { min-height: 346px; }
 .bulb-stage { min-height: 185px; position: relative; display: flex; align-items: center; justify-content: center; }
 #bulb-svg { width: 128px; height: 176px; overflow: visible; }
-#bulb-halo { fill: rgb(255, 224, 145); opacity: 0; transform-origin: 80px 76px; transition: opacity .3s ease, transform .3s ease; }
+#bulb-halo { fill: rgb(255, 224, 145); opacity: 0; transform-origin: 80px 76px; transition: fill .35s ease, opacity .3s ease, transform .3s ease; }
 #bulb-glass { fill: #d6dce2; stroke: #7e8b97; stroke-width: 3; transition: fill .3s ease, stroke .3s ease, filter .3s ease; }
 .bulb-base { fill: #718096; }
 .bulb-lux { display: flex; flex-direction: column; margin-left: 1rem; color: var(--muted); }

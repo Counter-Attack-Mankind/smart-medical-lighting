@@ -46,6 +46,7 @@
 
     function setControlAvailability() {
         const disabled = !connected || requestInFlight;
+        byId("light-profile").disabled = disabled;
         byId("mode-physical").disabled = disabled;
         byId("manual-device").disabled = disabled || backendState?.mode !== "manual" || !backendState?.device?.connected;
         byId("mode-manual").disabled = disabled;
@@ -53,7 +54,7 @@
         byId("lux-slider").disabled = disabled || backendState?.mode !== "manual";
     }
 
-    function renderBulb(currentLux) {
+    function renderBulb(currentLux, temperature) {
         const ratio = Math.max(0, Math.min(1, Number(currentLux || 0) / 600));
         const glass = byId("bulb-glass");
         const halo = byId("bulb-halo");
@@ -66,7 +67,10 @@
             return;
         }
         const eased = Math.pow(ratio, 0.72);
-        glass.style.fill = `rgb(${Math.round(174 + 81 * eased)}, ${Math.round(158 + 84 * eased)}, ${Math.round(112 + 76 * eased)})`;
+        const cool = Math.max(0, Math.min(1, temperature / 100));
+        const warm = [255, 165, 64], cold = [168, 216, 255];
+        const color = warm.map((v,i) => Math.round((v + (cold[i]-v)*cool)*(.55+.45*eased)));
+        glass.style.fill = halo.style.fill = `rgb(${color.join(",")})`;
         glass.style.stroke = `rgb(${Math.round(142 + 65 * eased)}, ${Math.round(126 + 64 * eased)}, ${Math.round(86 + 45 * eased)})`;
         glass.style.filter = "url(#bulb-glow)";
         halo.style.opacity = String(0.08 + 0.55 * eased);
@@ -85,7 +89,7 @@
         byId("lamp-link").textContent = lamp.connected ? "在线" : "离线";
         byId("target-k").textContent = lighting.target_k;
         byId("lamp-read").textContent = lamp.connected
-            ? `实体回读 · ${d.power ? "开":"关"} · 亮度 ${d.brightness_percent ?? "--"}% · 色温 ${d.temperature_percent ?? "--"}%`
+            ? `实体回读 · ${d.power == null ? "未知" : d.power ? "开":"关"} · 亮度 ${d.brightness_percent ?? "--"}% · 色温 ${d.temperature_percent ?? "--"}%`
             : (lamp.error || "等待灯具响应");
         byId("power").textContent = d.power ? "关灯" : "开灯";
         for (const key of ["brightness","temperature"]) {
@@ -98,12 +102,15 @@
         }
         byId("lighting-current").textContent = lighting.current_lux ?? "--";
         byId("lighting-reason").textContent = reasonText(lighting.reason);
-        byId("lighting-status").textContent = lighting.status === "confirmed" ? "已确认" : (lighting.status === "holding" ? "保持当前值" : (lighting.status || "--"));
-        renderBulb(lighting.current_lux);
-        if (lighting.current_lux) {
-            const cool = (lighting.target_k-2700)/3800;
-            byId("bulb-glass").style.fill = `hsl(${40+cool*10} 90% ${55+cool*40}%)`;
-        }
+        byId("light-profile").value = lighting.profile;
+        byId("lighting-status").textContent = lighting.progress || "--";
+        const physical = lighting.mode === "physical";
+        const pair = p => p ? `${p[0]}% / ${p[1]}%` : "--";
+        byId("lamp-progress").textContent = `亮度 / 相对色温 · 目标 ${pair(lighting.target_percent)} · ${physical ? "指令" : "仿真"} ${pair(lighting.current_percent)}`;
+        const actual = physical && lamp.connected;
+        const values = actual ? [d.power ? d.brightness_percent : 0,d.temperature_percent] : lighting.current_percent;
+        renderBulb((values?.[0] ?? 0)*6, values?.[1] ?? 35);
+        byId("bulb-svg").style.opacity = physical && !lamp.connected ? ".35" : "1";
         setControlAvailability();
     }
 
@@ -156,6 +163,20 @@
     function bind() {
         if (bound) return;
         bound = true;
+        byId("light-profile").onchange = async event => {
+            requestInFlight = true;
+            setControlAvailability();
+            try {
+                update((await postJSON("/api/lighting/profile", {profile:event.target.value})).lighting);
+                feedback("已切换配置，等待融合确认", false);
+            } catch (error) {
+                update(backendState);
+                feedback(error.message, true);
+            } finally {
+                requestInFlight = false;
+                setControlAvailability();
+            }
+        };
         byId("mode-manual").addEventListener("click", () => changeMode("manual"));
         byId("mode-automatic").addEventListener("click", () => changeMode("automatic"));
         byId("mode-physical").onclick = () => changeMode("physical");

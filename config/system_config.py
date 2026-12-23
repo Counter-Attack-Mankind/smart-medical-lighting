@@ -1,11 +1,12 @@
 """Unified perception runtime and local dashboard parameters."""
 
 # Scheduling targets. Displayed rates always come from runtime measurements.
+VISION_CPU_THREADS = 2
 CAMERA_TARGET_HZ = 30.0
 POSE_TARGET_HZ = 15.0
-FACE_TARGET_HZ = 15.0
+FACE_TARGET_HZ = 22.0
 WEBSOCKET_TARGET_HZ = 10.0
-MJPEG_TARGET_HZ = 15.0
+MJPEG_TARGET_HZ = 24.0
 
 # Live camera acquisition. Backend names are resolved only on the matching
 # platform, keeping local media input and recognition code platform-neutral.

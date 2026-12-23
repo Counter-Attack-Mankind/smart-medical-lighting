@@ -26,3 +26,13 @@ POLL_SECONDS = 6
 COMMAND_INTERVAL = 1.5
 STEP_PERCENT = 5
 DEADBAND_PERCENT = 3
+
+# Brightness percent and nominal kelvin, for demonstration only.
+DEMO_TARGETS = dict(neutral=(50,4000), pleasant_active=(80,3500),
+                    low_negative=(95,5500), tense_active=(30,2800), calm_relaxed=(20,3000))
+DEMO_INTERVAL = 0.35
+DEMO_DEADBAND = 2
+FADE_MIN = 4.0
+TARGET_TTL = 0.6
+ACTIVE_POLL = 1.5
+MAX_BACKOFF = 30
